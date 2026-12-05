@@ -71,19 +71,69 @@ struct PanelView: View {
                         .transition(.opacity)
                 }
             }
-            .padding(.bottom, 4)
-            row("Track", model.trackFormat.map { fmt in
-                "\(fmt)" + (model.trackResolution.map { " · \(label(for: $0))" } ?? "")
-            } ?? "unknown")
-            row("Next", model.nextFormat.map { "\($0)" } ?? "not loaded yet")
-            // The output's format stands out: it is what RateMatch sets.
-            row("Output", model.output.map { d in
-                Text("\(d.name) · ")
-                    + (model.outputFormat.map {
-                        Text("\($0)").fontWeight(.semibold).foregroundStyle(Palette.signal)
-                    } ?? Text("?"))
-            } ?? Text("none"))
+            .padding(.bottom, 6)
+            formats
         }
+    }
+
+    /// The track's format and the output's side by side, in large type; the next track under the track's. The
+    /// output's numbers are coloured by their value (`Palette.scale`): it is what RateMatch sets.
+    private var formats: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Track").font(.caption).foregroundStyle(.secondary)
+                bigFormat(model.trackFormat, colored: false)
+                if model.trackFormat != nil, let via = model.trackResolution {
+                    Text(label(for: via).prefix(1).uppercased() + label(for: via).dropFirst())
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text("Next").foregroundStyle(.secondary)
+                    Text(model.nextFormat.map { "\($0)" } ?? "not loaded yet")
+                }
+                .font(.callout)
+                .padding(.top, 4)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Divider()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Output").font(.caption).foregroundStyle(.secondary)
+                bigFormat(model.outputFormat, colored: true)
+                Text(model.output?.name ?? "No output")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// "96 kHz  24 bit" in large, wide figures, side by side (the depth goes under the rate when the column is
+    /// too narrow, as for 352.8 kHz); "–" when the format is not known.
+    private func bigFormat(_ format: AudioFormat?, colored: Bool) -> some View {
+        let figures = Font.system(size: 24, weight: .semibold).width(.expanded).monospacedDigit()
+        let unit = Font.system(size: 11)
+        return Group {
+            if let format, format.sampleRate > 0 {
+                let rate = Text(formatKHz(format.sampleRate)).font(figures)
+                    .foregroundStyle(colored ? Palette.rate(format.sampleRate) : Color.primary)
+                    + Text(" kHz").font(unit).foregroundStyle(.secondary)
+                let depth = format.bitDepth.map { bits in
+                    Text("\(bits)").font(figures).foregroundStyle(colored ? Palette.bits(bits) : Color.primary)
+                        + Text(" bit").font(unit).foregroundStyle(.secondary)
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) { rate; depth }
+                    VStack(alignment: .leading, spacing: 0) { rate; depth }
+                }
+            } else {
+                Text("–").font(figures).foregroundStyle(.tertiary)
+            }
+        }
+        .lineLimit(1)
     }
 
     /// Copies "Title — Artist — Album" to the clipboard.
@@ -363,16 +413,6 @@ struct PanelView: View {
 
     // MARK: helpers
 
-    private func row(_ title: String, _ value: String) -> some View { row(title, Text(value)) }
-
-    private func row(_ title: String, _ value: Text) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(title).foregroundStyle(.secondary).frame(width: 48, alignment: .leading)
-            value.fixedSize(horizontal: false, vertical: true)
-        }
-        .font(.callout)
-    }
-
     private func label(for resolution: Resolution) -> String {
         switch resolution {
         case .fresh: return "from Music's log"
@@ -429,6 +469,21 @@ extension EventKind {
 enum Palette {
     static let signal = adaptive(light: 0x006D99, dark: 0x46C8FF)
     static let boundary = adaptive(light: 0xB86E00, dark: 0xFFC54D)
+
+    /// The output format's colours, the icon's sweep from cool to warm: the higher the rate (or the more bits),
+    /// the warmer. Cyan, green, amber, coral; as text at least 4.6:1 in light mode and 5.6:1 in dark mode.
+    static let scale: [Color] = [
+        adaptive(light: 0x006D99, dark: 0x46C8FF),
+        adaptive(light: 0x18733E, dark: 0x5BD98B),
+        adaptive(light: 0x9A5B00, dark: 0xFFC54D),
+        adaptive(light: 0xB33A0B, dark: 0xFF7A59),
+    ]
+
+    /// 44.1 and 48 kHz cyan, 88.2 and 96 kHz green, 176.4 and 192 kHz amber, 352.8 kHz and up coral.
+    static func rate(_ hz: Double) -> Color { scale[hz < 60_000 ? 0 : hz < 120_000 ? 1 : hz < 240_000 ? 2 : 3] }
+
+    /// 16-bit cyan, 24-bit green, 32-bit amber.
+    static func bits(_ bits: Int) -> Color { scale[bits <= 16 ? 0 : bits <= 24 ? 1 : 2] }
 
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in

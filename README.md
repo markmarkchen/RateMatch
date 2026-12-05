@@ -92,7 +92,9 @@ open /Applications/RateMatch.app
 
 **Using it:**
 - **Left-click** the menu-bar icon to open the panel. It shows the track and output formats and recent events,
-  and has every setting.
+  and has every setting. Click the song to copy its title, artist and album.
+- The output's numbers are coloured by value, from cool to warm: cyan for 44.1 and 48 kHz (and 16-bit), green
+  for 88.2 and 96 kHz (24-bit), amber for 176.4 and 192 kHz (32-bit), coral for 352.8 kHz and up.
 - **Right-click** (or Control-click) it for a menu: Match the Track's Sample Rate, Match the Track's Bit Depth,
   the three modes, Play Through (the system output Music plays to), Sample Rate, Bit Depth, Menu Bar Icon
   (eight symbols or the short rate such as "96k"), Show Panel, Open at Login and Quit.
