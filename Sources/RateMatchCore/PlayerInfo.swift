@@ -15,9 +15,11 @@ public struct PlayerInfo: Equatable, Sendable {
     /// Seconds. Missing for radio and live streams.
     public var totalTime: TimeInterval?
     public var location: String?
+    /// The song in the store: `itmss://itunes.com/album?p=ALBUM&i=SONG`. Missing for files not from it.
+    public var storeURL: String?
 
     public init(state: State, trackID: String?, name: String? = nil, artist: String? = nil, album: String? = nil,
-                totalTime: TimeInterval? = nil, location: String? = nil) {
+                totalTime: TimeInterval? = nil, location: String? = nil, storeURL: String? = nil) {
         self.state = state
         self.trackID = trackID
         self.name = name
@@ -25,6 +27,7 @@ public struct PlayerInfo: Equatable, Sendable {
         self.album = album
         self.totalTime = totalTime
         self.location = location
+        self.storeURL = storeURL
     }
 
     public init(userInfo: [AnyHashable: Any]) {
@@ -33,6 +36,7 @@ public struct PlayerInfo: Equatable, Sendable {
         artist = userInfo["Artist"] as? String
         album = userInfo["Album"] as? String
         location = userInfo["Location"] as? String
+        storeURL = userInfo["Store URL"] as? String
         if let ms = (userInfo["Total Time"] as? NSNumber)?.doubleValue, ms > 0 {
             totalTime = ms / 1000
         }
@@ -43,6 +47,19 @@ public struct PlayerInfo: Equatable, Sendable {
         } else if name != nil || artist != nil {
             trackID = "\(name ?? "")\u{1F}\(artist ?? "")"
         }
+    }
+
+    /// The song's Apple Music link, as Music's Share → Copy Link gives it (without the name in the path), in the
+    /// `storefront` country (two letters, such as "us").
+    public func appleMusicLink(storefront: String) -> String? {
+        guard let raw = storeURL, let items = URLComponents(string: raw)?.queryItems else { return nil }
+        func id(_ name: String) -> String? {
+            guard let value = items.first(where: { $0.name == name })?.value, !value.isEmpty,
+                  value.allSatisfy(\.isASCII), value.allSatisfy(\.isNumber) else { return nil }
+            return value
+        }
+        guard let album = id("p") else { return nil }
+        return "https://music.apple.com/\(storefront)/album/\(album)" + (id("i").map { "?i=\($0)" } ?? "")
     }
 
     /// A track that can be rewound to 0:00. Radio and live streams have no length and cannot.

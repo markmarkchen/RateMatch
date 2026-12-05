@@ -513,9 +513,23 @@ struct StreamPlayerTests {
         let r = playingTrackA()
         let stray = variant(10, "x", 48000)  // no queue event before it
         #expect(r.formatSeen(stray) == [.dropped(stray, reason: .unknownItem)])
-        let other = playing(11, "y", 48000)
-        #expect(r.formatSeen(other) == [.dropped(other, reason: .otherItem)])
+        // An unknown item that reports playing waits for a change notification; none comes in a moment.
+        #expect(r.formatSeen(playing(11, "y", 48000)).isEmpty)
         #expect(r.currentFormat == cd)
+        #expect(r.trackChanged(id: "B", name: nil, at: at(15), endedNaturally: false).isEmpty)
+        #expect(r.currentFormat == nil)
+    }
+
+    /// 00:25:42.3: at a natural end, Music reported the next track's item playing 5 ms before "starting
+    /// playback". After a reload RateMatch had not seen that item queued (7 minutes earlier): the change
+    /// takes it.
+    @Test func unknownItemPlayingJustBeforeTheChangeIsTheNewTracks() {
+        let r = TrackFormatResolver()
+        _ = r.formatSeen(playing(42.331, "b", 44100, bits: 16))
+        _ = r.playerEvent(player(42.333, .itemEnded))
+        _ = r.playerEvent(player(42.336, .started))
+        #expect(r.trackChanged(id: "B", name: nil, at: at(42.351), endedNaturally: false)
+            == [.resolved(trackID: "B", format: cd, via: .stream)])
     }
 
     /// RateMatch's own rewind makes Music rebuild decoders; the stream player's lines name their item and
@@ -561,6 +575,17 @@ struct StreamPlayerTests {
 
 @Suite("Play clock")
 struct PlayClockTests {
+    /// The notification's store link becomes the song's Apple Music link; a file not from the store has none.
+    @Test func appleMusicLink() {
+        let song = PlayerInfo(userInfo: ["Name": "Song", "Store URL": "itmss://itunes.com/album?p=295832758&i=295832771"])
+        #expect(song.appleMusicLink(storefront: "us") == "https://music.apple.com/us/album/295832758?i=295832771")
+        let album = PlayerInfo(userInfo: ["Name": "Song", "Store URL": "itmss://itunes.com/album?p=295832758"])
+        #expect(album.appleMusicLink(storefront: "tw") == "https://music.apple.com/tw/album/295832758")
+        #expect(PlayerInfo(userInfo: ["Name": "Song"]).appleMusicLink(storefront: "us") == nil)
+        let odd = PlayerInfo(userInfo: ["Name": "Song", "Store URL": "itmss://itunes.com/link?n=Song&an=Artist"])
+        #expect(odd.appleMusicLink(storefront: "us") == nil)
+    }
+
     @Test func naturalEndAndSkip() {
         var c = PlayClock()
         #expect(c.update(trackID: "A", isPlaying: true, totalTime: 200, at: at(0))

@@ -81,7 +81,7 @@ You need macOS 14 or later and the Command Line Tools (Xcode isn't needed).
 
 ```sh
 scripts/build-app.sh       # builds build/RateMatch.app and build/ratematch-probe
-swift test                 # 65 tests: log parsing, track/format matching, rate choice, switch planning
+swift test                 # 71 tests: log parsing, track/format matching, log replay, rate choice, switch planning
 cp -R build/RateMatch.app /Applications/
 open /Applications/RateMatch.app
 ```
@@ -92,7 +92,14 @@ open /Applications/RateMatch.app
 
 **Using it:**
 - **Left-click** the menu-bar icon to open the panel. It shows the track and output formats and recent events,
-  and has every setting. Click the song to copy its title, artist and album.
+  and has every setting.
+  - Click the song to copy its Apple Music link. A file not from the store has none: the click copies its
+    title, artist and album instead.
+  - The **reload** button (↻, top right) reads the playing track and its format again: Music's log, read back
+    to the track's start, goes through the same matching as live lines. Use it when RateMatch started in the
+    middle of a song (the track's format shows "–"). If the output is at the wrong rate, it switches it and
+    keeps your place. Reading the log takes about half a second per minute of it.
+  - Drag across the recent events to select several lines; Command-C copies them as plain text.
 - The output's numbers are coloured by value, from cool to warm: cyan for 44.1 and 48 kHz (and 16-bit), green
   for 88.2 and 96 kHz (24-bit), amber for 176.4 and 192 kHz (32-bit), coral for 352.8 kHz and up.
 - **Right-click** (or Control-click) it for a menu: Match the Track's Sample Rate, Match the Track's Bit Depth,
@@ -121,6 +128,7 @@ build/ratematch-probe devices
 build/ratematch-probe switch --device "<DAC name>" --rates 44100,96000,192000 --repeat 5
 build/ratematch-probe timeline --raw ~/Desktop/ratematch.ndjson | tee ~/Desktop/ratematch.txt
 build/ratematch-probe replay --since "2026-12-05 21:00:00"
+build/ratematch-probe reload-check --since "2026-12-05 21:00:00" --after 20
 ```
 
 - **`switch`** times each rate change until CoreAudio confirms it. It then restores the original format.
@@ -141,6 +149,9 @@ build/ratematch-probe replay --since "2026-12-05 21:00:00"
 - **`replay`** feeds a past listening session through the current resolver: Music's log, read again with
   `log show`, and the track changes in RateMatch's trace file. It prints its decisions next to what the app
   decided then, so a change to the timing rules can be checked against real sessions.
+- **`reload-check`** tests the panel's reload button on a past session: for every track, a reload `--after`
+  seconds into it (the log read back from 30 s before the track's start) against a replay of the whole session
+  up to that moment.
 
 Send `~/Desktop/ratematch.txt` and `~/Desktop/ratematch.ndjson`. They answer three questions:
 - Does the next track's format line come before the track change, and how early?

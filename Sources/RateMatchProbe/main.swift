@@ -449,6 +449,57 @@ func runReplay() {
     }
 }
 
+// MARK: - reload check
+
+/// For every track that started in the given span, a reload some seconds into it (Music's log read back from
+/// 30 s before the track's start, as the app does) against a replay of the whole span up to that moment.
+func runReloadCheck() {
+    let parse = DateFormatter()
+    parse.locale = Locale(identifier: "en_US_POSIX")
+    parse.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    guard let sinceText = option("--since"), let since = parse.date(from: sinceText) else {
+        print("reload-check needs --since \"YYYY-MM-DD HH:MM:SS\" (local time)")
+        exit(1)
+    }
+    let until = option("--until").flatMap { parse.date(from: $0) }
+    let after = option("--after").flatMap(Double.init) ?? 20
+    let lines: [LogLine]
+    do { lines = try LogHistory.read(predicate: LogPredicates.app, from: since, to: until) } catch {
+        print("Could not read the log: \(error)")
+        exit(1)
+    }
+    let entries = HistoryReplay.entries(from: lines).sorted { $0.date < $1.date }
+    let starts = entries.compactMap { e -> Date? in
+        if case let .player(p) = e, p.event == .started { return p.date }
+        return nil
+    }
+    func describe(_ r: TrackFormatResolver) -> String {
+        guard let f = r.currentFormat, let via = r.currentResolution else { return "unknown" }
+        return "\(f) (\(via.rawValue))"
+    }
+    var same = 0, differ = 0, unknown = 0
+    for (i, start) in starts.enumerated() {
+        let at = start.addingTimeInterval(after)
+        if i + 1 < starts.count, at >= starts[i + 1] { continue }  // the track was over before the reload
+        let full = TrackFormatResolver()
+        _ = HistoryReplay.replay(entries.filter { $0.date <= at }, into: full, trackID: "T", name: nil, now: at)
+        // The app reads back from 30 s before the track's position; to the second, as `log show` takes it.
+        let from = Date(timeIntervalSinceReferenceDate: start.addingTimeInterval(-30).timeIntervalSinceReferenceDate.rounded(.down))
+        let reload = TrackFormatResolver()
+        _ = HistoryReplay.replay(entries.filter { $0.date >= from && $0.date <= at }, into: reload, trackID: "T",
+                                 name: nil, now: at)
+        let a = describe(full), b = describe(reload)
+        let nextA = full.pendingNext.map { "\($0.format)" } ?? "-", nextB = reload.pendingNext.map { "\($0.format)" } ?? "-"
+        let verdict: String
+        if reload.currentFormat == nil { verdict = "UNKNOWN"; unknown += 1 }
+        else if a == b, nextA == nextB { verdict = "same"; same += 1 }
+        else { verdict = "DIFFERS"; differ += 1 }
+        print("\(stamp(start))  \(verdict.padding(toLength: 8, withPad: " ", startingAt: 0)) full: \(a), next \(nextA)"
+              + (verdict == "same" ? "" : "  |  reload: \(b), next \(nextB)"))
+    }
+    print("\(same) same, \(differ) differ, \(unknown) unknown (the app then asks Music for a file's rate)")
+}
+
 // MARK: - main
 
 switch arguments.first {
@@ -460,6 +511,8 @@ case "switch":
     runSwitch()
 case "replay":
     runReplay()
+case "reload-check":
+    runReloadCheck()
 default:
     print("""
     usage:
@@ -467,6 +520,7 @@ default:
       ratematch-probe timeline [--seconds N] [--raw FILE] [--no-script]
       ratematch-probe switch [--device UID|NAME] [--rates 44100,96000] [--repeat 3]
       ratematch-probe replay --since "YYYY-MM-DD HH:MM:SS" [--until …] [--trace FILE]
+      ratematch-probe reload-check --since "YYYY-MM-DD HH:MM:SS" [--until …] [--after SECONDS]
     """)
     exit(arguments.isEmpty ? 0 : 1)
 }

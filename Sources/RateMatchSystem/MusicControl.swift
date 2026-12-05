@@ -122,6 +122,52 @@ public final class MusicScripting {
         return (d.atIndex(1)?.stringValue ?? "", d.atIndex(2)?.stringValue ?? "", d.atIndex(3)?.stringValue ?? "")
     }
 
+    /// What Music is playing, for a reload: nil when it has no track.
+    public struct NowPlaying: Sendable {
+        /// The persistent ID in the form of the change notification's `trackID`.
+        public var trackID: String
+        public var name: String
+        public var artist: String
+        public var album: String
+        /// Seconds; nil for radio and live streams.
+        public var duration: Double?
+        public var position: Double
+        public var state: PlayerInfo.State
+
+        public var info: PlayerInfo {
+            PlayerInfo(state: state, trackID: trackID, name: name, artist: artist, album: album, totalTime: duration)
+        }
+    }
+
+    public func nowPlaying() throws -> NowPlaying? {
+        let d = try run("""
+            if player state is stopped then return missing value
+            set t to current track
+            return {persistent ID of t, name of t, artist of t, album of t, duration of t, player position, player state as text}
+            """)
+        guard d.numberOfItems == 7 else { return nil }  // missing value
+        func number(_ i: Int) -> Double? {
+            guard let item = d.atIndex(i), item.descriptorType != typeType, item.descriptorType != typeNull,
+                  let value = item.coerce(toDescriptorType: typeIEEE64BitFloatingPoint)?.doubleValue
+            else { return nil }
+            return value
+        }
+        let name = d.atIndex(2)?.stringValue ?? ""
+        let artist = d.atIndex(3)?.stringValue ?? ""
+        // The notification gives the persistent ID as a number; print it the same way (no leading zeros).
+        let hex = d.atIndex(1)?.stringValue ?? ""
+        let id = UInt64(hex, radix: 16).map { String($0, radix: 16, uppercase: true) } ?? "\(name)\u{1F}\(artist)"
+        let state: PlayerInfo.State
+        switch d.atIndex(7)?.stringValue {
+        case "playing": state = .playing
+        case "paused": state = .paused
+        case "stopped": state = .stopped
+        default: state = .unknown
+        }
+        return NowPlaying(trackID: id, name: name, artist: artist, album: d.atIndex(4)?.stringValue ?? "",
+                          duration: number(5).flatMap { $0 > 0 ? $0 : nil }, position: number(6) ?? 0, state: state)
+    }
+
     /// The current track's artwork in its original format (JPEG or PNG), or nil when it has none yet.
     /// Streamed tracks may get theirs a moment after they start.
     public func currentArtwork() throws -> Data? {

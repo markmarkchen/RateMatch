@@ -64,6 +64,8 @@ final class AppModel: ObservableObject {
     @Published var trackName = ""
     @Published var trackArtist = ""
     @Published var trackAlbum = ""
+    /// The song's Apple Music link, from Music's change notification; nil for files not from the store.
+    @Published var trackLink: String?
     /// The current track's artwork, scaled to a thumbnail.
     @Published var artwork: NSImage?
     @Published var trackFormat: AudioFormat?
@@ -78,6 +80,8 @@ final class AppModel: ObservableObject {
     /// Every output System Settings offers (for "Play through").
     @Published var allOutputs: [OutputDevice] = []
     @Published var events: [EventLine] = []
+    /// A reload is reading Music's log.
+    @Published var reloading = false
     @Published var permissionProblem: String?
     @Published var logProblem: String?
     @Published var losslessSwitcherRunning = false
@@ -198,6 +202,9 @@ final class AppModel: ObservableObject {
         }
         coordinator.manualFormatChanged(device: d)
     }
+
+    /// Reads again what Music plays and the track's format (the panel's reload button).
+    func reload() { coordinator.reload() }
 
     func refreshDevices() {
         devices = AudioDevices.outputDevices().filter(\.isSwitchable)
@@ -355,6 +362,7 @@ final class AppModel: ObservableObject {
             trackName = ""
             trackArtist = ""
             trackAlbum = ""
+            trackLink = nil
             artwork = nil
             trackFormat = nil
             nextFormat = nil

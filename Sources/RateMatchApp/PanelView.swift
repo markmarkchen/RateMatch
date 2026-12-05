@@ -5,14 +5,8 @@ import SwiftUI
 /// The menu-bar panel.
 struct PanelView: View {
     @ObservedObject var model: AppModel
-    /// Shows "Copied" for a moment after a click on the song copied it.
-    @State private var copied = false
-
-    private static let timeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return f
-    }()
+    /// What a click on the song copied ("Link copied" or "Copied"), shown for a moment.
+    @State private var copied: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -35,45 +29,74 @@ struct PanelView: View {
 
     private var nowPlaying: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .top, spacing: 10) {
-                artworkView
-                // Long names (classical titles) wrap in full instead of being cut off.
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.trackName.isEmpty ? "Nothing playing" : model.trackName)
-                        .font(.headline)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !model.trackArtist.isEmpty {
-                        Text(model.trackArtist)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if !model.trackAlbum.isEmpty {
-                        Text(model.trackAlbum)
-                            .font(.callout)
-                            .foregroundStyle(.tertiary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { copySongInfo() }
-            .help(model.trackName.isEmpty ? "" : "Click to copy the title, artist and album")
-            .overlay(alignment: .topTrailing) {
-                if copied {
-                    Label("Copied", systemImage: "checkmark")
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(.regularMaterial, in: Capsule())
-                        .overlay(Capsule().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
-                        .transition(.opacity)
-                }
+            HStack(alignment: .top, spacing: 6) {
+                song
+                reloadButton
             }
             .padding(.bottom, 6)
             formats
         }
+    }
+
+    /// The artwork and names; a click copies them.
+    private var song: some View {
+        HStack(alignment: .top, spacing: 10) {
+            artworkView
+            // Long names (classical titles) wrap in full instead of being cut off.
+            VStack(alignment: .leading, spacing: 2) {
+                Text(model.trackName.isEmpty ? "Nothing playing" : model.trackName)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !model.trackArtist.isEmpty {
+                    Text(model.trackArtist)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !model.trackAlbum.isEmpty {
+                    Text(model.trackAlbum)
+                        .font(.callout)
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { copySongInfo() }
+        .help(model.trackName.isEmpty ? ""
+              : model.trackLink == nil ? "Click to copy the title, artist and album" : "Click to copy the song's Apple Music link")
+        .overlay(alignment: .topTrailing) {
+            if let copied {
+                Label(copied, systemImage: "checkmark")
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    /// Reads again what Music plays and the track's format, as when RateMatch started in the middle of a song.
+    private var reloadButton: some View {
+        Button { model.reload() } label: {
+            ZStack {
+                if model.reloading {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .medium))
+                }
+            }
+            .frame(width: 22, height: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .disabled(model.reloading)
+        .help("Reload: read again what Music plays and the track's format")
+        .accessibilityLabel(model.reloading ? "Reloading" : "Reload")
     }
 
     /// The track's format and the output's side by side, in large type; the next track under the track's. The
@@ -137,15 +160,16 @@ struct PanelView: View {
     }
 
     /// Copies "Title — Artist — Album" to the clipboard.
+    /// The song's Apple Music link; for a file not from the store, its title, artist and album.
     private func copySongInfo() {
         guard !model.trackName.isEmpty else { return }
-        let text = [model.trackName, model.trackArtist, model.trackAlbum].filter { !$0.isEmpty }
+        let text = model.trackLink ?? [model.trackName, model.trackArtist, model.trackAlbum].filter { !$0.isEmpty }
             .joined(separator: " — ")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-        withAnimation(.easeOut(duration: 0.15)) { copied = true }
+        withAnimation(.easeOut(duration: 0.15)) { copied = model.trackLink == nil ? "Copied" : "Link copied" }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-            withAnimation(.easeIn(duration: 0.3)) { copied = false }
+            withAnimation(.easeIn(duration: 0.3)) { copied = nil }
         }
     }
 
@@ -314,34 +338,8 @@ struct PanelView: View {
     private var eventList: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Recent events").font(.subheadline.weight(.medium))
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(model.events.suffix(20)) { e in
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(Self.timeFormatter.string(from: e.date))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.tertiary)
-                                Text(Image(systemName: e.kind.symbol))
-                                    .foregroundStyle(e.kind.color)
-                                    .frame(width: 14)
-                                Text(e.text)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .font(.caption)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
-                            .id(e.id)
-                        }
-                    }
-                }
+            EventLogView(events: model.events)
                 .frame(height: 150)
-                .onAppear { if let last = model.events.last { proxy.scrollTo(last.id, anchor: .bottom) } }
-                .onChange(of: model.events.count) { _, _ in
-                    if let last = model.events.last { proxy.scrollTo(last.id, anchor: .bottom) }
-                }
-            }
         }
     }
 
@@ -454,12 +452,14 @@ extension EventKind {
 
     /// Cyan for a switch done (where the output is now), amber for the next track (where it goes next), orange
     /// for a problem; the rest stay grey.
-    var color: Color {
+    var color: Color { Color(nsColor: nsColor) }
+
+    var nsColor: NSColor {
         switch self {
-        case .switched: return Palette.signal
-        case .next: return Palette.boundary
-        case .problem: return .orange
-        default: return .secondary
+        case .switched: return Palette.signalNS
+        case .next: return Palette.boundaryNS
+        case .problem: return .systemOrange
+        default: return .secondaryLabelColor
         }
     }
 }
@@ -467,8 +467,10 @@ extension EventKind {
 /// The colours of RateMatch's icon: cyan for the output as it is now, amber for what comes next. Each has a light
 /// and a dark value with enough contrast on the panel's background (4.9:1 and 7.5:1 for the cyan as text).
 enum Palette {
-    static let signal = adaptive(light: 0x006D99, dark: 0x46C8FF)
-    static let boundary = adaptive(light: 0xB86E00, dark: 0xFFC54D)
+    static let signalNS = adaptiveNS(light: 0x006D99, dark: 0x46C8FF)
+    static let boundaryNS = adaptiveNS(light: 0xB86E00, dark: 0xFFC54D)
+    static let signal = Color(nsColor: signalNS)
+    static let boundary = Color(nsColor: boundaryNS)
 
     /// The output format's colours, the icon's sweep from cool to warm: the higher the rate (or the more bits),
     /// the warmer. Cyan, green, amber, coral; as text at least 4.6:1 in light mode and 5.6:1 in dark mode.
@@ -486,10 +488,14 @@ enum Palette {
     static func bits(_ bits: Int) -> Color { scale[bits <= 16 ? 0 : bits <= 24 ? 1 : 2] }
 
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
+        Color(nsColor: adaptiveNS(light: light, dark: dark))
+    }
+
+    private static func adaptiveNS(light: UInt32, dark: UInt32) -> NSColor {
+        NSColor(name: nil) { appearance in
             let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
             return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
                            blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
-        })
+        }
     }
 }

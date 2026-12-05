@@ -196,6 +196,17 @@ public final class TrackFormatResolver {
         lastStreamLineAt = nil
     }
 
+    /// The current track, learned without a change (a reload that found no start in Music's log). No window
+    /// opens, so the next track's lines are not taken for this one.
+    public func adoptTrack(id: String, name: String?) {
+        currentTrackID = id
+        currentTrackName = name
+        currentFormat = nil
+        currentResolution = nil
+        windowDeadline = nil
+        rereading = false
+    }
+
     /// Format lines and seeks logged up to `date` are caused by RateMatch (its rewind) and are ignored.
     public func ignoreLines(through date: Date) {
         ignoreUntil = max(ignoreUntil ?? date, date)
@@ -461,7 +472,16 @@ public final class TrackFormatResolver {
             // other than the previous track's, playing soon after the change, is the new track's.
             guard currentItem == nil, item != previousItem, let change = changeTime, e.date >= change,
                   e.date.timeIntervalSince(change) <= config.freshWindow
-            else { return [.dropped(e, reason: .otherItem)] }
+            else {
+                // Music reports a track it queued long before (or that RateMatch never saw queued, as after a
+                // reload) playing a few ms before the change notification: the change adopts it.
+                if item != previousItem,
+                   streamStart.map({ e.date.timeIntervalSince($0.date) > config.notificationDelay }) ?? true {
+                    streamStart = e
+                    return []
+                }
+                return [.dropped(e, reason: .otherItem)]
+            }
             adoptCurrentItem(item)
         } else if item != currentItem, item != nextItem {
             // Only a new item that Music has just inserted into its queue can be placed.

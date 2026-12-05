@@ -24,6 +24,12 @@ final class SwitchCoordinator {
     private var ownCommandsUntil = Date.distantPast
     private var windowTask: Task<Void, Never>?
     private var artworkTask: Task<Void, Never>?
+    /// While a reload reads Music's log: the track it reloads, and the live lines held until it is done.
+    private var reloadingTrack: String?
+    private var heldLines: [LogLine] = []
+    private var reloadTask: Task<Void, Never>?
+    /// The last track a reload found playing: a switch for it keeps your place.
+    private var reloadedTrack: String?
 
     init(model: AppModel, config: ResolverConfig) {
         self.model = model
@@ -35,11 +41,18 @@ final class SwitchCoordinator {
     func playerInfo(_ info: PlayerInfo) {
         let now = Date()
         model.trace("notify \(info.state.rawValue) id=\(info.trackID ?? "-") len=\(info.totalTime.map { String(format: "%.1f", $0) } ?? "-") \"\(info.displayTitle)\"")
+        if let reloading = reloadingTrack {
+            // A pause or play of the track being reloaded: the reload reads the state again when it is done.
+            if info.trackID == reloading { return }
+            stopReload()
+            model.log("Reload stopped: the track changed", .app)
+        }
         let previousID = lastInfo?.trackID
         lastInfo = info
         model.trackName = info.name ?? ""
         model.trackArtist = info.artist ?? ""
         model.trackAlbum = info.album ?? ""
+        model.trackLink = info.appleMusicLink(storefront: Self.storefront)
         guard let id = info.trackID else { return }
         if id != previousID {
             model.artwork = nil
@@ -67,6 +80,7 @@ final class SwitchCoordinator {
     }
 
     func logLine(_ line: LogLine) {
+        if reloadingTrack != nil { return heldLines.append(line) }
         if let event = FormatLogParser.formatEvent(from: line) {
             let format = event.format.sampleRate > 0 ? "\(event.format)" : "AAC"
             model.trace("line   \(event.kind.rawValue) \(format) \(event.isLossless ? "lossless" : "lossy") (\(event.source.rawValue))"
@@ -94,6 +108,7 @@ final class SwitchCoordinator {
     }
 
     func musicQuit() {
+        stopReload()
         resolver.reset()
         clock = PlayClock()
         lastInfo = nil
@@ -122,9 +137,9 @@ final class SwitchCoordinator {
                 model.log("You restarted the track: reading its format again", .playback)
                 scheduleWindow()
             case let .dropped(e, reason) where e.kind == .streamVariant && reason == .streamChanged:
-                let output = model.outputFormat.map { " at \(formatKHz($0.sampleRate)) kHz" } ?? ""
-                model.log("Music's stream changed to \(e.format) mid-song (bandwidth); the output stays\(output)",
-                          .format)
+                // The device itself: the panel's copy of its rate may not have caught up with a switch yet.
+                let output = model.output.map { " at \(formatKHz(AudioDevices.nominalRate($0.id))) kHz" } ?? ""
+                model.log("Music's stream changed to \(e.format) (bandwidth); the output stays\(output)", .format)
                 streamMovedAway = true
             case let .dropped(e, reason) where e.kind == .streamVariant && reason == .confirmed && streamMovedAway:
                 model.log("Music's stream is back at \(e.format)", .format)
@@ -199,8 +214,9 @@ final class SwitchCoordinator {
             : " (\(device.name) has no \(formatKHz(format.sampleRate)) kHz; nearest is \(formatKHz(target)) kHz)"
         // A correction after a seek, or one from the stream player once the song is under way, keeps your place
         // instead of restarting the track.
+        // So does any switch for a track that was reloaded.
         let underWay = clock.playedTime(at: Date()) > 3
-        let keepPlace = via == .seek || (via == .stream && underWay)
+        let keepPlace = via == .seek || ((via == .stream || trackID == reloadedTrack) && underWay)
         let mode: SwitchMode = keepPlace && model.mode == .restart ? .resume : model.mode
         let depth = bitDepth(for: device, rate: target, trackBits: format.bitDepth)
         let action = SwitchPlanner.plan(mode: mode, isPlaying: isPlaying || pausedByUs, canRewind: canRewind,
@@ -248,6 +264,130 @@ final class SwitchCoordinator {
         }
         continueAfterPause(generation)
     }
+
+    // MARK: reload
+
+    /// Reads again what Music plays and the track's format: Music's log since the track started is replayed
+    /// through the resolver, as if RateMatch had been running then. Then the output is switched if it is wrong,
+    /// keeping your place. Reading the log takes about half a second per minute of it.
+    func reload() {
+        guard reloadingTrack == nil else { return }
+        model.refreshDevices()
+        guard !pausedByUs else { return model.log("Reload: wait until the switch in progress is done", .app) }
+        let track: MusicScripting.NowPlaying
+        do {
+            guard let playing = try music.nowPlaying() else { return model.log("Reload: Music has no track", .app) }
+            track = playing
+        } catch MusicScripting.ScriptError.notRunning {
+            return model.log("Reload: Music is not running", .app)
+        } catch {
+            return report(error)
+        }
+        reloadingTrack = track.trackID
+        model.reloading = true
+        model.trackName = track.name
+        model.trackArtist = track.artist
+        model.trackAlbum = track.album
+        reloadTask = Task { [weak self] in
+            // From 30 s before the track's position. A track that started earlier (paused, or seeked back):
+            // the last 30 minutes.
+            var read = await Self.readHistory(seconds: track.position + 30)
+            if case let .success(entries) = read, HistoryReplay.lastStart(in: entries) == nil, track.position + 30 < 1800 {
+                read = await Self.readHistory(seconds: 1800)
+            }
+            guard !Task.isCancelled, let self, self.reloadingTrack == track.trackID else { return }
+            self.finishReload(read, track: track.trackID)
+        }
+    }
+
+    private nonisolated static func readHistory(seconds: Double) async -> Result<[HistoryReplay.Entry], Error> {
+        let from = Date().addingTimeInterval(-seconds)
+        return await Task.detached {
+            Result { HistoryReplay.entries(from: try LogHistory.read(predicate: LogPredicates.app, from: from)) }
+        }.value
+    }
+
+    /// Ends a reload without using it; the held lines go to the resolver as they would have.
+    private func stopReload() {
+        reloadTask?.cancel()
+        reloadTask = nil
+        guard reloadingTrack != nil else { return }
+        reloadingTrack = nil
+        model.reloading = false
+        let held = heldLines
+        heldLines = []
+        held.forEach(logLine)
+    }
+
+    private func finishReload(_ read: Result<[HistoryReplay.Entry], Error>, track id: String) {
+        let entries: [HistoryReplay.Entry]
+        switch read {
+        case let .success(e): entries = e
+        case let .failure(error):
+            stopReload()
+            return model.log("Reload: could not read Music's log (\(error))", .problem)
+        }
+        // Music may have moved on meanwhile; a switch may have begun (the panel's own choices).
+        guard !pausedByUs, let track = (try? music.nowPlaying()) ?? nil, track.trackID == id else { return stopReload() }
+        let held = heldLines
+        heldLines = []
+        reloadTask = nil
+        reloadingTrack = nil
+        model.reloading = false
+
+        // The lines that came while the log was read follow it.
+        let readUpTo = entries.map(\.date).max() ?? .distantPast
+        let all = entries + HistoryReplay.entries(from: held.filter { $0.date > readUpTo })
+        let now = Date()
+        generation += 1
+        windowTask?.cancel()
+        let replay = HistoryReplay.replay(all, into: resolver, trackID: id, name: track.name, now: now)
+        if replay.trackStart == nil { resolver.adoptTrack(id: id, name: track.name) }
+        reloadedTrack = id
+        streamMovedAway = false
+
+        var info = track.info
+        if lastInfo?.trackID == id {
+            info.storeURL = lastInfo?.storeURL  // AppleScript does not give it; the notification did.
+        } else {
+            model.trackLink = nil
+        }
+        if lastInfo?.trackID != id || model.artwork == nil { loadArtwork(for: id) }
+        lastInfo = info
+        model.trackName = track.name
+        model.trackArtist = track.artist
+        model.trackAlbum = track.album
+        clock = PlayClock()
+        _ = clock.update(trackID: id, isPlaying: track.state == .playing, totalTime: track.duration, at: now)
+        clock.seeked(to: track.position, at: now)
+        model.trackFormat = resolver.currentFormat
+        model.trackResolution = resolver.currentResolution
+        model.nextFormat = resolver.pendingNext?.format
+
+        let started = replay.trackStart.map { " (it started at \(Self.clockTime.string(from: $0)))" } ?? ""
+        model.log("Reloaded \(info.displayTitle)\(started)", .track)
+        for output in replay.outputs { model.trace("reload \(describe(output))") }
+        if let format = resolver.currentFormat, let via = resolver.currentResolution {
+            apply(format, trackID: id, via: via)
+        } else if resolver.windowDeadline != nil {
+            scheduleWindow()  // The track has only just started: its lines are still coming.
+        } else {
+            if replay.trackStart == nil { model.log("Music's recent log does not reach back to the track's start", .format) }
+            askScript(trackID: id)
+        }
+    }
+
+    /// The country of Apple Music links: the Mac's region.
+    private static let storefront: String = {
+        let region = Locale.current.region?.identifier.lowercased() ?? ""
+        return region.count == 2 && region.allSatisfy(\.isLetter) ? region : "us"
+    }()
+
+    private static let clockTime: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
 
     // MARK: artwork
 
