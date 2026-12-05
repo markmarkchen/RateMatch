@@ -100,7 +100,7 @@ click **Open Anyway** in System Settings → Privacy & Security. Or run
 
 ```sh
 scripts/build-app.sh       # builds build/RateMatch.app and build/ratematch-probe
-swift test                 # 74 tests: log parsing, track/format matching, log replay, link lookup, rate choice, switch planning
+swift test                 # 75 tests: log parsing, track/format matching, log replay, link lookup, rate choice, switch planning
 cp -R build/RateMatch.app /Applications/
 open /Applications/RateMatch.app
 scripts/package-release.sh # a universal app (Apple silicon and Intel), zipped for a release
@@ -111,9 +111,10 @@ scripts/package-release.sh # a universal app (Apple silicon and Intel), zipped f
   and has every setting.
   - Click the song to copy its Apple Music link. Music's change notification carries it. When RateMatch starts
     (or reloads) in the middle of a song, it looks the song up at once in Apple's iTunes Search API (sending
-    its title and artist), so the link is ready before you click; it takes only a result with the same title
-    and artist. If none matches, the click copies the title, artist and album instead. Links are kept only
-    for the playing song: nothing is stored, and the lookup uses no disk cache.
+    its title and artist), so the link is ready before you click. It takes a result with the same title and
+    artist, or else one of the same length to 0.05 s: a store names songs in its country's language (Music's
+    "Wandering" is 流浪記 in the Taiwan store). If none matches, the click copies the title, artist and album
+    instead. Links are kept only for the playing song: nothing is stored, and the lookup uses no disk cache.
   - When RateMatch starts while Music plays, it reads the song's format from Music's log: the log, read back to
     the track's start, goes through the same matching as live lines. If the output is at the wrong rate, it
     switches it and keeps your place. Reading the log takes about half a second per minute of it.
