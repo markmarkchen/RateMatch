@@ -9,23 +9,12 @@ playing. It changes the rate at the track boundary, so it doesn't cut into songs
 
 ## Key features
 
-- **Switches between songs, not inside them.** Pick how: Restart the song from 0:00 after the switch (the
-  default), Resume where it paused, or switch Immediately. Tracks at the same rate are left alone, so gapless
-  albums stay gapless.
-- **Knows which track a format belongs to.** Music loads the next track early for gapless playback; RateMatch
-  keeps that format for the next song instead of switching the current one. It works with Apple Music
-  streams and library files.
-- **Stays put through streaming dips.** When the bandwidth drops and Music moves a song to a lower version for
-  a few seconds, the output stays at the song's rate.
-- **Sample rate and bit depth.** It matches the track's rate, or the closest your DAC offers. The bit depth
-  can stay at the highest, follow the track, or be fixed, for each output device.
-- **Picks up in the middle of a song.** When it starts while Music plays, and whenever you press reload, it
-  reads Music's log back to the song's start and knows its format, without restarting the song.
-- **Shows what it does.** The panel puts the track's, the next track's and the output's formats side by side,
-  the output coloured by rate. A list of recent events can be selected and copied, and a click on the song
-  copies its Apple Music link.
-- **Light and dark mode, native and small.** Swift and SwiftUI only, with no third-party code. Its only network
-  request is the link lookup. It keeps nothing but its settings and a trace log capped at 10 MB.
+- **Switches between songs, not inside them:** Restart, Resume or Immediate. Gapless albums stay gapless.
+- **The right track's format:** a preloaded next track or a streaming dip never switches the current song.
+- **Sample rate and bit depth,** matched to the track or fixed per device.
+- **Picks up mid-song** at launch or on reload, without restarting the song.
+- **Click the song to copy its Apple Music link.**
+- **Native Swift, light and dark mode.** One network request (the link lookup); nothing cached.
 
 <p align="center"><img src="docs/screenshot.png" alt="The RateMatch panel in light and dark mode: the playing track's format, the next track's, the output's, the rate and bit-depth choices, the switch mode and recent events"></p>
 
