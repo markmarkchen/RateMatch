@@ -206,6 +206,9 @@ final class AppModel: ObservableObject {
     /// Reads again what Music plays and the track's format (the panel's reload button).
     func reload() { coordinator.reload() }
 
+    /// The song's Apple Music link, looked up if Music has not given it.
+    func songLink() async -> String? { await coordinator.songLink() }
+
     func refreshDevices() {
         devices = AudioDevices.outputDevices().filter(\.isSwitchable)
         allOutputs = AudioDevices.selectableOutputs()

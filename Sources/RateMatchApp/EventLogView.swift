@@ -142,7 +142,7 @@ struct EventLogView: NSViewRepresentable {
 
         static func line(for e: EventLine, first: Bool) -> NSAttributedString {
             let line = NSMutableAttributedString(string: (first ? "" : "\n") + timeFormatter.string(from: e.date) + "\t",
-                                                 attributes: [.font: timeFont, .foregroundColor: NSColor.tertiaryLabelColor])
+                                                 attributes: [.font: timeFont, .foregroundColor: NSColor.secondaryLabelColor])
             let config = NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
                 .applying(NSImage.SymbolConfiguration(paletteColors: [e.kind.nsColor]))
             if let image = NSImage(systemSymbolName: e.kind.symbol, accessibilityDescription: nil)?
@@ -155,7 +155,7 @@ struct EventLogView: NSViewRepresentable {
                 line.append(NSAttributedString(attachment: attachment))
             }
             line.append(NSAttributedString(string: "\t" + e.text,
-                                           attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]))
+                                           attributes: [.font: font, .foregroundColor: NSColor.labelColor]))
             line.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: line.length))
             return line
         }

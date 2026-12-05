@@ -377,6 +377,20 @@ final class SwitchCoordinator {
         }
     }
 
+    /// The song's Apple Music link: from Music's change notification, or, when none has come since RateMatch
+    /// started, looked up by title and artist (and kept for the track).
+    func songLink() async -> String? {
+        if let link = model.trackLink { return link }
+        let name = model.trackName, artist = model.trackArtist
+        guard !name.isEmpty else { return nil }
+        let duration = lastInfo?.name == name ? lastInfo?.totalTime : nil
+        let link = await StoreLookup.link(name: name, artist: artist, album: model.trackAlbum, duration: duration,
+                                          storefront: Self.storefront)
+        model.trace("link lookup: \(link ?? "no match")")
+        if let link, model.trackName == name, model.trackArtist == artist { model.trackLink = link }
+        return link
+    }
+
     /// The country of Apple Music links: the Mac's region.
     private static let storefront: String = {
         let region = Locale.current.region?.identifier.lowercased() ?? ""

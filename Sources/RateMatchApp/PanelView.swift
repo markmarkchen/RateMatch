@@ -5,8 +5,10 @@ import SwiftUI
 /// The menu-bar panel.
 struct PanelView: View {
     @ObservedObject var model: AppModel
-    /// What a click on the song copied ("Link copied" or "Copied"), shown for a moment.
+    /// What a click on the song copied, shown for a moment (or "Looking up…" while it finds the link).
     @State private var copied: String?
+    @State private var copies = 0
+    private static let lookingUp = "Looking up…"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -64,11 +66,10 @@ struct PanelView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { copySongInfo() }
-        .help(model.trackName.isEmpty ? ""
-              : model.trackLink == nil ? "Click to copy the title, artist and album" : "Click to copy the song's Apple Music link")
+        .help(model.trackName.isEmpty ? "" : "Click to copy the song's Apple Music link")
         .overlay(alignment: .topTrailing) {
             if let copied {
-                Label(copied, systemImage: "checkmark")
+                Label(copied, systemImage: copied == Self.lookingUp ? "magnifyingglass" : "checkmark")
                     .font(.caption.weight(.medium))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
@@ -160,15 +161,27 @@ struct PanelView: View {
     }
 
     /// Copies "Title — Artist — Album" to the clipboard.
-    /// The song's Apple Music link; for a file not from the store, its title, artist and album.
+    /// The song's Apple Music link. When Music has not given it, it is looked up; if no song in the store
+    /// matches, the title, artist and album are copied.
     private func copySongInfo() {
-        guard !model.trackName.isEmpty else { return }
-        let text = model.trackLink ?? [model.trackName, model.trackArtist, model.trackAlbum].filter { !$0.isEmpty }
-            .joined(separator: " — ")
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        withAnimation(.easeOut(duration: 0.15)) { copied = model.trackLink == nil ? "Copied" : "Link copied" }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+        guard !model.trackName.isEmpty, copied != Self.lookingUp else { return }
+        let title = [model.trackName, model.trackArtist, model.trackAlbum].filter { !$0.isEmpty }.joined(separator: " — ")
+        if model.trackLink == nil { show(Self.lookingUp, hideAfter: nil) }
+        Task { @MainActor in
+            let link = await model.songLink()
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(link ?? title, forType: .string)
+            show(link == nil ? "No link found; copied the title" : "Link copied", hideAfter: link == nil ? 2.5 : 1.2)
+        }
+    }
+
+    private func show(_ message: String, hideAfter seconds: Double?) {
+        copies += 1
+        let shown = copies
+        withAnimation(.easeOut(duration: 0.15)) { copied = message }
+        guard let seconds else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            guard shown == copies else { return }
             withAnimation(.easeIn(duration: 0.3)) { copied = nil }
         }
     }

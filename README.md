@@ -81,7 +81,7 @@ You need macOS 14 or later and the Command Line Tools (Xcode isn't needed).
 
 ```sh
 scripts/build-app.sh       # builds build/RateMatch.app and build/ratematch-probe
-swift test                 # 71 tests: log parsing, track/format matching, log replay, rate choice, switch planning
+swift test                 # 74 tests: log parsing, track/format matching, log replay, link lookup, rate choice, switch planning
 cp -R build/RateMatch.app /Applications/
 open /Applications/RateMatch.app
 ```
@@ -93,8 +93,10 @@ open /Applications/RateMatch.app
 **Using it:**
 - **Left-click** the menu-bar icon to open the panel. It shows the track and output formats and recent events,
   and has every setting.
-  - Click the song to copy its Apple Music link. A file not from the store has none: the click copies its
-    title, artist and album instead.
+  - Click the song to copy its Apple Music link. Music's change notification carries it. When none has come
+    since RateMatch started (it started in the middle of the song), RateMatch looks the song up in Apple's
+    iTunes Search API, sending its title and artist, and takes only a result with the same title and artist.
+    If none matches, the click copies the title, artist and album instead.
   - The **reload** button (↻, top right) reads the playing track and its format again: Music's log, read back
     to the track's start, goes through the same matching as live lines. Use it when RateMatch started in the
     middle of a song (the track's format shows "–"). If the output is at the wrong rate, it switches it and
