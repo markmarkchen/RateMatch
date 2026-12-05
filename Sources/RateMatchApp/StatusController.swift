@@ -126,12 +126,14 @@ final class StatusController: NSObject {
                 menu.addItem(submenu("Sample Rate", rates))
             }
             if !model.outputDepths.isEmpty {
-                let chosen = model.bitDepth(for: d.uid)
+                let chosen = model.bitDepthSetting(for: d.uid)
                 let depths = NSMenu()
-                depths.addItem(entry("Highest", #selector(chooseBitDepth(_:)), on: chosen == nil, value: ""))
+                depths.addItem(entry("Highest", #selector(chooseBitDepth(_:)), on: chosen == .highest, value: ""))
+                depths.addItem(entry("Match the Track", #selector(chooseBitDepth(_:)), on: chosen == .matchTrack,
+                                     value: "match"))
                 depths.addItem(.separator())
                 for depth in model.outputDepths {
-                    depths.addItem(entry(depth.label, #selector(chooseBitDepth(_:)), on: chosen == depth.bits,
+                    depths.addItem(entry(depth.label, #selector(chooseBitDepth(_:)), on: chosen == .fixed(depth.bits),
                                          value: String(depth.bits)))
                 }
                 menu.addItem(submenu("Bit Depth", depths))
@@ -194,7 +196,11 @@ final class StatusController: NSObject {
 
     @objc private func chooseBitDepth(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String else { return }
-        model.chooseBitDepth(Int(raw))
+        if raw == "match" {
+            model.chooseBitDepth(.matchTrack)
+        } else {
+            model.chooseBitDepth(Int(raw).map { .fixed($0) } ?? .highest)
+        }
     }
 
     @objc private func chooseIcon(_ sender: NSMenuItem) {

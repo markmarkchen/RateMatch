@@ -65,7 +65,9 @@ final class SwitchCoordinator {
 
     func logLine(_ line: LogLine) {
         if let event = FormatLogParser.formatEvent(from: line) {
-            model.trace("line   \(event.kind.rawValue) \(event.format) \(event.isLossless ? "lossless" : "lossy") (\(event.source.rawValue))", at: event.date)
+            let format = event.format.sampleRate > 0 ? "\(event.format)" : "AAC"
+            model.trace("line   \(event.kind.rawValue) \(format) \(event.isLossless ? "lossless" : "lossy") (\(event.source.rawValue))"
+                        + (event.item.map { " item \($0)" } ?? ""), at: event.date)
             handle(resolver.formatSeen(event))
         } else if let event = FormatLogParser.playerEvent(from: line) {
             playerEvent(event)
@@ -78,6 +80,7 @@ final class SwitchCoordinator {
         case .itemEnded: model.trace("music  played to its end", at: e.date)
         case .started: model.trace("music  starting playback", at: e.date)
         case .nextQueued: model.trace("music  queued the next track", at: e.date)
+        case .currentQueued: model.trace("music  queued the starting track", at: e.date)
         case let .seek(ms):
             model.trace("music  seek to \(String(format: "%.1f", Double(ms) / 1000)) s\(own ? " (RateMatch)" : "")", at: e.date)
             // Keep the play clock right when the user scrubs, so a natural end is still seen as one.
@@ -130,7 +133,8 @@ final class SwitchCoordinator {
         case .unresolved: return "unresolved"
         case let .nextLoaded(f): return "next loaded \(f)"
         case .restarted: return "restarted; re-reading"
-        case let .dropped(e, reason): return "dropped \(e.kind.rawValue) \(e.format): \(reason.rawValue)"
+        case let .dropped(e, reason):
+            return "dropped \(e.kind.rawValue) \(e.format.sampleRate > 0 ? "\(e.format)" : "AAC"): \(reason.rawValue)"
         }
     }
 
@@ -152,9 +156,12 @@ final class SwitchCoordinator {
 
     private func pauseEarlyIfNeeded(guess: AudioFormat) {
         guard model.enabled, let device = model.targetDevice(), device.isSwitchable,
-              let target = RateChooser.deviceRate(forTrackRate: guess.sampleRate, supported: device.availableRates),
-              SwitchPlanner.shouldPauseEarly(mode: model.mode, isPlaying: isPlaying,
-                                             deviceRate: device.nominalRate, provisionalTargetRate: target)
+              let target = RateChooser.deviceRate(forTrackRate: guess.sampleRate, supported: device.availableRates)
+        else { return }
+        let depth = bitDepth(for: device, rate: target, trackBits: guess.bitDepth)
+        guard SwitchPlanner.shouldPauseEarly(mode: model.mode, isPlaying: isPlaying, deviceRate: device.nominalRate,
+                                             provisionalTargetRate: target, deviceBits: depth.deviceBits,
+                                             targetBits: depth.matchesTrack ? depth.bits : nil)
         else { return }
         if pauseMusic() { model.log("Paused Music: the new track is probably \(guess)") }
     }
@@ -179,28 +186,34 @@ final class SwitchCoordinator {
         // Say so when the device lacks the track's rate (e.g. 192 kHz on a 96 kHz device).
         let fit = abs(target - format.sampleRate) < 1 ? ""
             : " (\(device.name) has no \(formatKHz(format.sampleRate)) kHz; nearest is \(formatKHz(target)) kHz)"
-        // A correction after a seek keeps your place instead of restarting the track.
-        let mode: SwitchMode = via == .seek && model.mode == .restart ? .resume : model.mode
+        // A correction after a seek, or one from the stream player once the song is under way, keeps your place
+        // instead of restarting the track.
+        let underWay = clock.playedTime(at: Date()) > 3
+        let keepPlace = via == .seek || (via == .stream && underWay)
+        let mode: SwitchMode = keepPlace && model.mode == .restart ? .resume : model.mode
+        let depth = bitDepth(for: device, rate: target, trackBits: format.bitDepth)
         let action = SwitchPlanner.plan(mode: mode, isPlaying: isPlaying || pausedByUs, canRewind: canRewind,
-                                        deviceRate: device.nominalRate, targetRate: target)
+                                        deviceRate: device.nominalRate, targetRate: target,
+                                        deviceBits: depth.deviceBits, targetBits: depth.matchesTrack ? depth.bits : nil)
+        let depthNote = depth.matchesTrack ? (depth.bits.map { " at \($0)-bit" } ?? "") : ""
         switch action {
         case .none:
-            model.log("Track is \(format) (\(via.rawValue))\(fit); \(device.name) is already at \(formatKHz(target)) kHz")
+            model.log("Track is \(format) (\(via.rawValue))\(fit); \(device.name) is already at \(formatKHz(target)) kHz\(depthNote)")
             continueAfterPause(gen)
 
         case let .switchOnly(rate):
             model.log("Track is \(format) (\(via.rawValue))\(fit); switching without pausing")
-            Task { await self.switchDevice(device, to: rate) }
+            Task { await self.switchDevice(device, to: rate, bits: depth.bits) }
 
         case let .pauseAndSwitch(rate, then):
             model.log("Track is \(format) (\(via.rawValue))\(fit); pausing to switch")
             if !pausedByUs, !pauseMusic() {
                 // Without control of Music, fall back to switching while it plays.
-                Task { await self.switchDevice(device, to: rate) }
+                Task { await self.switchDevice(device, to: rate, bits: depth.bits) }
                 return
             }
             Task {
-                await self.switchDevice(device, to: rate)
+                await self.switchDevice(device, to: rate, bits: depth.bits)
                 guard gen == self.generation else { return }
                 let settle = self.model.settleDelay(for: device.uid)
                 try? await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000))
@@ -293,7 +306,8 @@ final class SwitchCoordinator {
         } else {
             target = AudioDevices.nominalRate(device.id)
         }
-        Task { await self.switchDevice(device, to: target) }
+        let bits = bitDepth(for: device, rate: target, trackBits: resolver.currentFormat?.bitDepth).bits
+        Task { await self.switchDevice(device, to: target, bits: bits) }
     }
 
     /// The system output changed (in System Settings, Control Center or the panel) while Music plays on. Switch
@@ -314,7 +328,8 @@ final class SwitchCoordinator {
             return model.log(now + "; the track's format is not known yet")
         }
         model.log(now + "; matching the track (\(track))")
-        Task { await self.switchDevice(device, to: target) }
+        let bits = bitDepth(for: device, rate: target, trackBits: track.bitDepth).bits
+        Task { await self.switchDevice(device, to: target, bits: bits) }
     }
 
     /// Matching was turned on: switch to the current track's rate now, if it is known.
@@ -323,12 +338,24 @@ final class SwitchCoordinator {
               let target = RateChooser.deviceRate(forTrackRate: track.sampleRate, supported: device.availableRates)
         else { return }
         model.log("Matching on: the track is \(track)")
-        Task { await self.switchDevice(device, to: target) }
+        let bits = bitDepth(for: device, rate: target, trackBits: track.bitDepth).bits
+        Task { await self.switchDevice(device, to: target, bits: bits) }
     }
 
-    private func switchDevice(_ device: OutputDevice, to rate: Double) async {
+    /// The bit depth to set on `device` at `rate` under its setting (`bits` nil: the most it offers), and,
+    /// when it follows the track, the device's present depth to compare with.
+    private func bitDepth(for device: OutputDevice, rate: Double, trackBits: Int?)
+        -> (bits: Int?, matchesTrack: Bool, deviceBits: Int?) {
+        let setting = model.bitDepthSetting(for: device.uid)
+        guard setting == .matchTrack else { return (setting.stored, false, nil) }
+        guard let choices = AudioDevices.formatChoices(device.id) else { return (nil, false, nil) }
+        let bits = RateChooser.bits(for: setting, trackBits: trackBits, at: rate, among: choices.formats,
+                                    channels: choices.channels)
+        return (bits, true, AudioDevices.currentFormat(device.id).bitDepth)
+    }
+
+    private func switchDevice(_ device: OutputDevice, to rate: Double, bits: Int?) async {
         let id = device.id
-        let bits = model.bitDepth(for: device.uid)
         let result = await Task.detached { await RateSwitcher.switchDevice(id, to: rate, bits: bits) }.value
         let ms = Int((result.confirmTime * 1000).rounded())
         if result.method == "already set" {

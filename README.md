@@ -27,12 +27,21 @@ Tracks at the same rate are left alone, so gapless albums stay gapless.
 - **Track changes:** Music sends a `com.apple.Music.playerInfo` notification on every track change, play and pause.
   Its log also says when a track played to its end (`HandleItemDone`), when you seek or restart
   (`set positionInMS`), and when it queued the next track.
-- **Track formats:** RateMatch reads Music's own log lines as they are written (`log stream`). Music logs a
-  track's format when it loads it, and it loads the next track early for gapless playback. So a format logged
-  while a song plays belongs to the next song. RateMatch keeps it as advance notice instead of switching
-  mid-song, which is LosslessSwitcher's issue #131.
-- **Matching formats to tracks:** the log doesn't name the track, so RateMatch decides by timing
-  (`TrackFormatResolver`):
+- **Track formats:** RateMatch reads Music's own log lines as they are written (`log stream`). Two kinds of
+  lines carry a format:
+  - **Stream player (Apple Music streams):** Music's stream player logs the version of each item it loads
+    (such as `audio-alac-stereo-96000-24`) and the format of each item that starts playing. Each line names
+    its player item, so RateMatch can tell which track it belongs to. This is the main source for streamed
+    tracks, and it works when Music plays to AirPlay too.
+  - **Decoder lines (library files, and as a fallback):** Music logs a track's format when it loads it, and it
+    loads the next track early for gapless playback. So a format logged while a song plays belongs to the next
+    song. RateMatch keeps it as advance notice instead of switching mid-song, which is LosslessSwitcher's
+    issue #131.
+- **Matching formats to tracks:** the log doesn't name the track, so RateMatch decides from the player items
+  and from timing (`TrackFormatResolver`):
+  - Music queues each item as *current* or *next* just before the stream player logs it. The *next* item
+    becomes the current track when it starts playing; after a pick, the item that starts is the new track's.
+    A stream-player format wins over the decoder lines.
   - At a natural track change, it uses the format Music preloaded, at once. Music's "played to its end" line
     marks the change as natural even after you scrubbed to the last seconds.
   - After a skip or a pick, a line logged up to 0.5 s before the notification, or after it until Music queues
@@ -41,11 +50,19 @@ Tracks at the same rate are left alone, so gapless albums stay gapless.
   - When you restart a track (the back button, or dragging to 0:00), RateMatch reads its format again from
     the decoder line Music logs, and switches if the output is wrong. After any other seek it checks the same
     line, and corrects the rate only if it differs, keeping your place.
-  - Library files can also be read through AppleScript.
-- **Switching:** RateMatch sets the rate and the bit depth together, as one format change, and only when the
-  rate changes. The bit depth is the highest the output offers at that rate unless you chose one. It does not
-  follow the track's 16 or 24 bits: the highest depth carries both unchanged, and a depth-only change would
-  reset the DAC for nothing. It then waits until CoreAudio confirms the change, plus a per-device *settle time*.
+  - Library files can also be read through AppleScript. For streamed tracks its rate is library metadata and
+    can be wrong (it has said 44.1 kHz for a 96 kHz track), so RateMatch asks it only when no log line gave
+    the track's format.
+- **Switching:** RateMatch sets the rate and the bit depth together, as one format change. It then waits until
+  CoreAudio confirms the change, plus a per-device *settle time*. The bit depth follows the **Bit depth**
+  setting:
+  - *Highest* (default): the most bits the output offers at that rate. It carries 16- and 24-bit tracks
+    unchanged, so only a rate change switches.
+  - *Match the track*: the fewest bits the output offers that hold the track's (or the most, if none does). A
+    change of depth alone then switches too, at the track boundary like a rate change.
+  - A fixed depth: always that one, where the output offers it at that rate.
+
+  Many USB DACs offer only 16- and 32-bit integer formats. A 24-bit track then plays in 32 bits, unchanged.
 - **Changing the output mid-song** (in System Settings, Control Center or **Play through**): RateMatch switches
   the new device to the playing track's rate at once, without pausing. The device change has already
   interrupted the sound, so the DAC's short mute falls in that gap instead of later in the song. It leaves the
@@ -60,7 +77,7 @@ You need macOS 14 or later and the Command Line Tools (Xcode isn't needed).
 
 ```sh
 scripts/build-app.sh       # builds build/RateMatch.app and build/ratematch-probe
-swift test                 # 49 tests: log parsing, track/format matching, rate choice, switch planning
+swift test                 # 63 tests: log parsing, track/format matching, rate choice, switch planning
 cp -R build/RateMatch.app /Applications/
 open /Applications/RateMatch.app
 ```
@@ -80,8 +97,9 @@ open /Applications/RateMatch.app
 - **Sample rate:** the *Match the track* checkbox turns matching on or off; turning it on switches to the
   current track's rate at once. The drop-down beside it shows the output's rate. Choosing a rate there sets it
   now and unchecks *Match the track*, so the rate stays.
-- **Bit depth** is *Highest* by default. Choosing a depth sets it now and for every later switch, where the
-  output offers it at that rate. It is kept per output device.
+- **Bit depth** is *Highest* by default. *Match the track* follows each track's bits. Choosing a depth sets it
+  now and for every later switch, where the output offers it at that rate. The choice is kept per output
+  device.
 
 The build is ad-hoc signed, so after a rebuild macOS may refuse the Music permission. To reset it, run
 `tccutil reset AppleEvents local.ratematch.RateMatch`, then allow it again.
@@ -95,6 +113,7 @@ then find its name with `devices`:
 build/ratematch-probe devices
 build/ratematch-probe switch --device "<DAC name>" --rates 44100,96000,192000 --repeat 5
 build/ratematch-probe timeline --raw ~/Desktop/ratematch.ndjson | tee ~/Desktop/ratematch.txt
+build/ratematch-probe replay --since "2026-12-05 21:00:00"
 ```
 
 - **`switch`** times each rate change until CoreAudio confirms it. It then restores the original format.
@@ -111,6 +130,10 @@ build/ratematch-probe timeline --raw ~/Desktop/ratematch.ndjson | tee ~/Desktop/
   4. Use **Play Next** on a track at another rate.
   5. Play a downloaded or library file.
   6. Skip quickly through several tracks.
+
+- **`replay`** feeds a past listening session through the current resolver: Music's log, read again with
+  `log show`, and the track changes in RateMatch's trace file. It prints its decisions next to what the app
+  decided then, so a change to the timing rules can be checked against real sessions.
 
 Send `~/Desktop/ratematch.txt` and `~/Desktop/ratematch.ndjson`. They answer three questions:
 - Does the next track's format line come before the track change, and how early?

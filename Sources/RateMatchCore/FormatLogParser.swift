@@ -28,6 +28,8 @@ public enum PlayerEvent: Equatable, Sendable {
     /// `play> cm> inserting into queue as next …`: Music queued the next track. Format lines after this one
     /// belong to that next track until another track starts.
     case nextQueued
+    /// `play> cm> inserting into queue as current …`: Music loads a track it is about to play (a pick).
+    case currentQueued
     /// `play> cm> starting playback "…", start=1`: a track starts.
     case started
 }
@@ -47,18 +49,23 @@ public struct PlayerLogEvent: Equatable, Sendable {
 public enum LogPredicates {
     static let playerEvents = """
         (category == "cmplayer" AND (eventMessage CONTAINS "HandleItemDone" \
-        OR eventMessage CONTAINS "set positionInMS" OR eventMessage CONTAINS "inserting into queue as next" \
+        OR eventMessage CONTAINS "set positionInMS" OR eventMessage CONTAINS "inserting into queue as" \
         OR eventMessage CONTAINS "starting playback"))
+        """
+
+    /// Music's stream player (CoreMedia), for Apple Music streams.
+    static let streamLines = """
+        (eventMessage CONTAINS "ReportVariantSwitchStart" OR eventMessage CONTAINS "ReportAudioPlaybackThroughFigLog")
         """
 
     public static let app = """
         process == "Music" AND ((category == "ampplay" AND eventMessage CONTAINS "asbdSampleRate") \
-        OR eventMessage CONTAINS "ACAppleLosslessDecoder" OR \(playerEvents))
+        OR eventMessage CONTAINS "ACAppleLosslessDecoder" OR \(playerEvents) OR \(streamLines))
         """
 
     public static let probe = """
         process == "Music" AND (category == "ampplay" \
-        OR \(playerEvents) \
+        OR \(playerEvents) OR \(streamLines) \
         OR eventMessage CONTAINS "ACAppleLosslessDecoder" \
         OR eventMessage CONTAINS "Creating AudioQueue" \
         OR eventMessage CONTAINS "UpdateStreamFormats" \
@@ -80,6 +87,12 @@ public enum LogPredicates {
 /// - the ALAC decoder's line:
 ///   `ACAppleLosslessDecoder.cpp:680   (0x117a91d40) Input format:  2 ch,  44100 Hz, alac (0x00000001)
 ///    from 16-bit source, 4096 frames/packet`
+/// - the stream player's lines, for Apple Music streams (on AirPlay too, where the lines above are missing):
+///   `fpfs_ReportVariantSwitchStart: [0x112e798a0]: <0x14486d000>: (203): starting switch up from
+///    [<FigAlternate( 0):[0x0] …>] to [<FigAlternate( 1):[0x117ad1640] … [AudioGroup audio-alac-stereo-192000-24]
+///    [alac] …>]` (the version chosen for an item)
+///   `fpfs_ReportAudioPlaybackThroughFigLog: [QE Critical][0x112e798a0|]: <0x14486d000|I/OV.104>: [AudioFormat
+///    qlac is  decodable] … [Rendition Lossless] [SampleRate 192000] [BitDepth 24]` (an item starts playing)
 public enum FormatLogParser {
     // MARK: ndjson
 
@@ -123,6 +136,8 @@ public enum FormatLogParser {
             event = .seek(milliseconds: ms)
         } else if message.contains("inserting into queue as next") {
             event = .nextQueued
+        } else if message.contains("inserting into queue as current") {
+            event = .currentQueued
         } else if message.contains("starting playback") {
             event = .started
         } else {
@@ -136,7 +151,37 @@ public enum FormatLogParser {
         if message.contains("ACAppleLosslessDecoder"), message.contains("Input format") {
             return parseDecoderLine(message, date: date)
         }
+        if message.contains("ReportVariantSwitchStart") { return parseVariantLine(message, date: date) }
+        if message.contains("ReportAudioPlaybackThroughFigLog") { return parsePlayingLine(message, date: date) }
         return nil
+    }
+
+    /// The version the stream player chose for an item. Nil for video (animated cover art). A version that is
+    /// not ALAC (`audio-stereo-256` is AAC) is lossy, with no rate.
+    static func parseVariantLine(_ message: String, date: Date) -> FormatEvent? {
+        guard let item = firstMatch(#"ReportVariantSwitchStart:\s*\[[^\]]*\]:\s*<(0x[0-9a-fA-F]+)>"#, in: message)?[0],
+              let to = message.range(of: " to [") else { return nil }
+        guard let group = firstMatch(#"AudioGroup ([^\]\s]+)"#, in: String(message[to.upperBound...]))?[0]
+        else { return nil }
+        if let alac = firstMatch(#"^audio-alac-[A-Za-z0-9]+-([0-9]+)-([0-9]+)$"#, in: group),
+           let rate = Double(alac[0]), isPlausibleRate(rate) {
+            return FormatEvent(date: date, format: AudioFormat(sampleRate: rate, bitDepth: Int(alac[1])),
+                               isLossless: true, source: .stream, kind: .streamVariant, item: item)
+        }
+        return FormatEvent(date: date, format: AudioFormat(sampleRate: 0), isLossless: false, source: .stream,
+                           kind: .streamVariant, item: item)
+    }
+
+    /// The format of an item the stream player starts playing.
+    static func parsePlayingLine(_ message: String, date: Date) -> FormatEvent? {
+        guard let item = firstMatch(#"<(0x[0-9a-fA-F]+)\|[^>]*>:\s*\[AudioFormat"#, in: message)?[0],
+              let rate = firstMatch(#"\[SampleRate ([0-9]+)\]"#, in: message).flatMap({ Double($0[0]) }),
+              isPlausibleRate(rate) else { return nil }
+        let bits = firstMatch(#"\[BitDepth ([0-9]+)\]"#, in: message).flatMap { Int($0[0]) }.flatMap { $0 > 0 ? $0 : nil }
+        let rendition = firstMatch(#"\[Rendition ([^\]]+)\]"#, in: message)?[0] ?? ""
+        return FormatEvent(date: date, format: AudioFormat(sampleRate: rate, bitDepth: bits),
+                           isLossless: rendition.contains("Lossless"), source: .stream, kind: .streamPlaying,
+                           item: item)
     }
 
     static func parseMusicLine(_ message: String, date: Date) -> FormatEvent? {
@@ -181,7 +226,7 @@ public enum FormatLogParser {
     static func isPlausibleRate(_ rate: Double) -> Bool { rate >= 8000 && rate <= 768_000 }
 
     /// The capture groups of the first match, or nil.
-    static func firstMatch(_ pattern: String, in text: String) -> [String]? {
+    public static func firstMatch(_ pattern: String, in text: String) -> [String]? {
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         let range = NSRange(text.startIndex..., in: text)
         guard let match = regex.firstMatch(in: text, range: range) else { return nil }

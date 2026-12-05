@@ -43,7 +43,8 @@ final class AppModel: ObservableObject {
     /// The chosen device's name, kept so the picker can show it while it is unplugged.
     @Published var onlyDeviceName: String { didSet { defaults.set(onlyDeviceName, forKey: "onlyDeviceName") } }
     @Published var settleDelays: [String: Double] { didSet { defaults.set(settleDelays, forKey: "settleDelays") } }
-    /// Device UID → the bit depth the user chose. Absent: the most the device offers.
+    /// Device UID → the bit depth the user chose: absent = the most the device offers, 0 = match the track
+    /// (see `BitDepthSetting`).
     @Published var bitDepths: [String: Int] { didSet { defaults.set(bitDepths, forKey: "bitDepths") } }
     @Published var menuBarStyle: MenuBarStyle { didSet { defaults.set(menuBarStyle.rawValue, forKey: "menuBarStyle") } }
     @Published var menuBarSymbol: String { didSet { defaults.set(menuBarSymbol, forKey: "menuBarSymbol") } }
@@ -147,7 +148,7 @@ final class AppModel: ObservableObject {
 
     func setSettleDelay(_ value: Double, for uid: String) { settleDelays[uid] = (value * 20).rounded() / 20 }
 
-    func bitDepth(for uid: String) -> Int? { bitDepths[uid] }
+    func bitDepthSetting(for uid: String) -> BitDepthSetting { BitDepthSetting(stored: bitDepths[uid]) }
 
     /// The output's rate, as the rate drop-down shows it: the nearest rate the output offers.
     var outputRateChoice: Double? {
@@ -165,11 +166,15 @@ final class AppModel: ObservableObject {
         coordinator.manualFormatChanged(device: d, rate: rate)
     }
 
-    /// Sets the output's bit depth (nil: the most it offers) and switches now.
-    func chooseBitDepth(_ bits: Int?) {
-        guard let d = output, bits != bitDepths[d.uid] else { return }
-        bitDepths[d.uid] = bits
-        log(bits.map { "Bit depth of \(d.name) set to \($0)-bit" } ?? "Bit depth of \(d.name): the most it offers")
+    /// Sets how the output's bit depth is chosen, and switches now.
+    func chooseBitDepth(_ setting: BitDepthSetting) {
+        guard let d = output, setting != bitDepthSetting(for: d.uid) else { return }
+        bitDepths[d.uid] = setting.stored
+        switch setting {
+        case .highest: log("Bit depth of \(d.name): the most it offers")
+        case .matchTrack: log("Bit depth of \(d.name): matches each track")
+        case let .fixed(bits): log("Bit depth of \(d.name) set to \(bits)-bit")
+        }
         coordinator.manualFormatChanged(device: d)
     }
 

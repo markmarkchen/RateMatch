@@ -18,6 +18,19 @@ private func player(_ seconds: Double, _ event: PlayerEvent) -> PlayerLogEvent {
 
 private func at(_ seconds: Double) -> Date { t0.addingTimeInterval(seconds) }
 
+/// The stream player's version line for `item` (`rate` 0: AAC).
+private func variant(_ seconds: Double, _ item: String, _ rate: Double, bits: Int? = 24) -> FormatEvent {
+    FormatEvent(date: at(seconds), format: AudioFormat(sampleRate: rate, bitDepth: rate > 0 ? bits : nil),
+                isLossless: rate > 0, source: .stream, kind: .streamVariant, item: item)
+}
+
+/// The stream player's "playing" line for `item`.
+private func playing(_ seconds: Double, _ item: String, _ rate: Double, bits: Int? = 24,
+                     lossless: Bool = true) -> FormatEvent {
+    FormatEvent(date: at(seconds), format: AudioFormat(sampleRate: rate, bitDepth: bits), isLossless: lossless,
+                source: .stream, kind: .streamPlaying, item: item)
+}
+
 private let hiRes = AudioFormat(sampleRate: 96000, bitDepth: 24)
 private let cd = AudioFormat(sampleRate: 44100, bitDepth: 16)
 private let cd24 = AudioFormat(sampleRate: 44100, bitDepth: 24)
@@ -360,6 +373,146 @@ struct ResolverTests {
     }
 }
 
+@Suite("Stream player")
+struct StreamPlayerTests {
+    private let hiRes192 = AudioFormat(sampleRate: 192_000, bitDepth: 24)
+
+    /// A track playing from item "a" at 44.1/16, picked at 0.
+    private func playingTrackA() -> TrackFormatResolver {
+        let r = TrackFormatResolver()
+        _ = r.playerEvent(player(-0.02, .started))
+        _ = r.trackChanged(id: "A", name: nil, at: at(0), endedNaturally: false)
+        _ = r.playerEvent(player(0.18, .currentQueued))
+        #expect(r.formatSeen(variant(0.25, "a", 44100, bits: 16)) == [.resolved(trackID: "A", format: cd, via: .stream)])
+        return r
+    }
+
+    /// 00:05:26.9: a picked 192 kHz track whose Music line came 2.1 s late, after the next track was queued.
+    /// RateMatch took 44.1 kHz from AppleScript and called the 192 kHz line the next track's. The stream
+    /// player named the track's version 0.28 s after its start.
+    @Test func pickedTrackTakesItsStreamVersion() {
+        let r = playingTrackA()
+        _ = r.playerEvent(player(20.0, .started))
+        _ = r.trackChanged(id: "B", name: nil, at: at(20.02), endedNaturally: false)
+        _ = r.playerEvent(player(20.2, .currentQueued))
+        #expect(r.formatSeen(variant(20.28, "b", 192_000)) == [.resolved(trackID: "B", format: hiRes192, via: .stream)])
+        _ = r.playerEvent(player(20.72, .nextQueued))
+        #expect(r.formatSeen(variant(20.81, "c", 44100, bits: 16)) == [.nextLoaded(format: cd)])
+        // Music's own line for the picked track, late: the stream player has spoken.
+        #expect(r.formatSeen(line(22.09, 192_000)).first.map { if case .dropped = $0 { true } else { false } } == true)
+        #expect(r.pendingNext?.format == cd)
+        #expect(r.formatSeen(playing(22.35, "b", 192_000)) == [.dropped(playing(22.35, "b", 192_000), reason: .confirmed)])
+        #expect(r.currentFormat == hiRes192)
+    }
+
+    /// 23:17:23.8: at a natural end the preloaded item reports playing a few ms before Music's notification
+    /// (and after it, with the next button).
+    @Test(arguments: [false, true])
+    func queuedItemThatStartsIsTheNewTrack(notificationFirst: Bool) {
+        let r = playingTrackA()
+        _ = r.playerEvent(player(1.0, .nextQueued))
+        #expect(r.formatSeen(variant(1.08, "n", 96000)) == [.nextLoaded(format: hiRes)])
+        if notificationFirst {
+            _ = r.playerEvent(player(99.99, .started))
+            _ = r.trackChanged(id: "B", name: nil, at: at(100.0), endedNaturally: false)
+            #expect(r.formatSeen(playing(100.04, "n", 96000)) == [.resolved(trackID: "B", format: hiRes, via: .stream)])
+        } else {
+            #expect(r.formatSeen(playing(99.995, "n", 96000)).isEmpty)
+            _ = r.playerEvent(player(99.998, .itemEnded))
+            _ = r.playerEvent(player(100.003, .started))
+            #expect(r.trackChanged(id: "B", name: nil, at: at(100.01), endedNaturally: false)
+                == [.resolved(trackID: "B", format: hiRes, via: .stream)])
+        }
+        #expect(r.currentItem == "n")
+        #expect(r.nextItem == nil)
+        #expect(r.pendingNext == nil)
+    }
+
+    /// 23:20:58: after a pick, Music reports the previous track's item playing for a moment.
+    @Test func previousItemAfterAPickIsIgnored() {
+        let r = playingTrackA()
+        _ = r.playerEvent(player(50.0, .started))
+        _ = r.trackChanged(id: "B", name: nil, at: at(50.01), endedNaturally: false)
+        let old = playing(50.04, "a", 48000)
+        #expect(r.formatSeen(old) == [.dropped(old, reason: .otherItem)])
+        _ = r.playerEvent(player(50.22, .currentQueued))
+        #expect(r.formatSeen(variant(50.28, "b", 44100, bits: 16)) == [.resolved(trackID: "B", format: cd, via: .stream)])
+    }
+
+    /// 23:49:00.9: a picked track starts as AAC, and the stream player switches to lossless 0.3 s later.
+    @Test func aacStartThenLossless() {
+        let r = playingTrackA()
+        _ = r.playerEvent(player(30.0, .started))
+        _ = r.trackChanged(id: "B", name: nil, at: at(30.01), endedNaturally: false)
+        _ = r.playerEvent(player(30.2, .currentQueued))
+        let aac = variant(30.3, "b", 0)
+        #expect(r.formatSeen(aac) == [.dropped(aac, reason: .lossy)])
+        #expect(r.formatSeen(line(30.47, 44100, bits: nil)) == [.resolved(trackID: "B", format: AudioFormat(sampleRate: 44100), via: .fresh)])
+        #expect(r.formatSeen(variant(30.61, "b", 44100)) == [.resolved(trackID: "B", format: cd24, via: .stream)])
+        #expect(r.currentFormat == cd24)
+    }
+
+    /// The version line came before Music's change notification: it waits for it.
+    @Test func versionBeforeTheNotificationWaitsForIt() {
+        let r = playingTrackA()
+        _ = r.playerEvent(player(40.0, .started))
+        _ = r.playerEvent(player(40.2, .currentQueued))
+        #expect(r.formatSeen(variant(40.3, "b", 96000)).isEmpty)
+        #expect(r.currentFormat == cd)  // still track A's
+        #expect(r.trackChanged(id: "B", name: nil, at: at(40.6), endedNaturally: false)
+            == [.resolved(trackID: "B", format: hiRes, via: .stream)])
+    }
+
+    @Test func itemsThatCannotBePlacedAreIgnored() {
+        let r = playingTrackA()
+        let stray = variant(10, "x", 48000)  // no queue event before it
+        #expect(r.formatSeen(stray) == [.dropped(stray, reason: .unknownItem)])
+        let other = playing(11, "y", 48000)
+        #expect(r.formatSeen(other) == [.dropped(other, reason: .otherItem)])
+        #expect(r.currentFormat == cd)
+    }
+
+    /// RateMatch's own rewind makes Music rebuild decoders; the stream player's lines name their item and
+    /// still count.
+    @Test func streamLinesCountDuringRateMatchsRewind() {
+        let r = playingTrackA()
+        r.ignoreLines(through: at(2))
+        _ = r.playerEvent(player(1.0, .nextQueued))
+        #expect(r.formatSeen(variant(1.1, "n", 96000)) == [.nextLoaded(format: hiRes)])
+    }
+
+    /// 23:52:05 and 00:05:13: Music started a track from an item it already had (no queue event), and reported
+    /// it playing 0.4–0.5 s after it queued the following track. The resolver waits for it.
+    @Test func trackStartedFromAnItemMusicHadIsTaken() {
+        let r = playingTrackA()
+        _ = r.playerEvent(player(13.0, .started))
+        _ = r.trackChanged(id: "B", name: nil, at: at(13.03), endedNaturally: false)
+        #expect(r.playerEvent(player(13.37, .nextQueued)).isEmpty)  // waits, instead of giving up
+        #expect(r.formatSeen(variant(13.58, "n", 48000)) == [.nextLoaded(format: r48)])
+        #expect(r.formatSeen(playing(13.83, "u", 44100, bits: 16)) == [.resolved(trackID: "B", format: cd, via: .stream)])
+        #expect(r.currentItem == "u")
+        #expect(r.pendingNext?.format == r48)
+    }
+
+    /// Without streams, Music queueing the next track still ends the wait at once.
+    @Test func withoutStreamsTheQueueEndsTheWait() {
+        let r = TrackFormatResolver()
+        _ = r.playerEvent(player(-0.02, .started))
+        _ = r.trackChanged(id: "A", name: nil, at: at(0), endedNaturally: false)
+        #expect(r.playerEvent(player(0.4, .nextQueued)) == [.unresolved(trackID: "A")])
+    }
+
+    /// A stream preload belongs to the queued item; a picked track without lines of its own does not take it.
+    @Test func streamPreloadIsNotGuessedForAPickedTrack() {
+        let r = playingTrackA()
+        _ = r.playerEvent(player(1.0, .nextQueued))
+        _ = r.formatSeen(variant(1.1, "n", 96000))
+        #expect(r.trackChanged(id: "B", name: nil, at: at(60), endedNaturally: false)
+            == [.provisional(trackID: "B", format: hiRes)])
+        #expect(r.windowExpired(at: at(63.1)) == [.unresolved(trackID: "B")])
+    }
+}
+
 @Suite("Play clock")
 struct PlayClockTests {
     @Test func naturalEndAndSkip() {
@@ -441,6 +594,37 @@ struct ChooserTests {
         #expect(RateChooser.bitDepths(at: 96000, among: formats, channels: 2).map(\.label) == ["32-bit", "24-bit", "16-bit"])
         let speakers = [DeviceFormat(minRate: 48000, maxRate: 48000, bitsPerChannel: 32, channels: 2, isFloat: true)]
         #expect(RateChooser.bitDepths(at: 48000, among: speakers, channels: 2).map(\.label) == ["32-bit float"])
+    }
+
+    @Test func matchingTheTracksBitDepth() {
+        // A DAC that offers only 16- and 32-bit (24-bit tracks travel in 32 bits).
+        let dac = [DeviceFormat(minRate: 44100, maxRate: 768_000, bitsPerChannel: 32, channels: 2),
+                   DeviceFormat(minRate: 44100, maxRate: 768_000, bitsPerChannel: 16, channels: 2)]
+        func bits(_ setting: BitDepthSetting, _ track: Int?, _ formats: [DeviceFormat] = dac) -> Int? {
+            RateChooser.bits(for: setting, trackBits: track, at: 96000, among: formats, channels: 2)
+        }
+        #expect(bits(.matchTrack, 16) == 16)
+        #expect(bits(.matchTrack, 24) == 32)
+        #expect(bits(.matchTrack, nil) == nil)  // unknown: the most it offers
+        #expect(bits(.matchTrack, 24, dac + [DeviceFormat(minRate: 44100, maxRate: 192_000, bitsPerChannel: 24, channels: 2)]) == 24)
+        #expect(bits(.highest, 16) == nil)
+        #expect(bits(.fixed(16), 24) == 16)
+        #expect(BitDepthSetting(stored: nil) == .highest)
+        #expect(BitDepthSetting(stored: 0) == .matchTrack)
+        #expect(BitDepthSetting(stored: 24) == .fixed(24))
+        #expect(BitDepthSetting.matchTrack.stored == 0)
+    }
+
+    @Test func depthAloneNeedsASwitchOnlyWhenMatching() {
+        #expect(SwitchPlanner.plan(mode: .restart, isPlaying: true, canRewind: true, deviceRate: 44100,
+                                   targetRate: 44100, deviceBits: 32, targetBits: 16)
+            == .pauseAndSwitch(rate: 44100, then: .restartTrack))
+        #expect(SwitchPlanner.plan(mode: .restart, isPlaying: true, canRewind: true, deviceRate: 44100,
+                                   targetRate: 44100, deviceBits: 16, targetBits: 16) == .none)
+        #expect(SwitchPlanner.plan(mode: .restart, isPlaying: true, canRewind: true, deviceRate: 44100,
+                                   targetRate: 44100, deviceBits: 32, targetBits: nil) == .none)
+        #expect(SwitchPlanner.shouldPauseEarly(mode: .resume, isPlaying: true, deviceRate: 44100,
+                                               provisionalTargetRate: 44100, deviceBits: 32, targetBits: 16))
     }
 
     @Test func planPerMode() {

@@ -29,6 +29,9 @@ public enum FormatSource: String, Sendable {
     case musicLog = "Music log"
     /// The ALAC decoder's `Input format:` line, written when Music creates a decoder for a track.
     case decoderLog = "decoder log"
+    /// Music's stream player (CoreMedia), for Apple Music streams: the version of a stream it chose, and what
+    /// it plays. Its lines name the player item, so they never need guessing which track they belong to.
+    case stream = "stream player"
 }
 
 /// What a format line says about Music's player items (seen in Music's log on macOS 15.6):
@@ -40,6 +43,11 @@ public enum LineKind: String, Sendable {
     case repeatReport = "repeat"
     /// The ALAC decoder's line: logged when a track starts playing, and again at other times during playback.
     case decoder
+    /// The stream player chose a version of an item's stream (`AudioGroup audio-alac-stereo-96000-24`): when
+    /// Music queues the item, and again if it switches versions (from AAC to lossless a moment after a start).
+    case streamVariant = "variant"
+    /// The stream player started, or restarted, playing an item (`[SampleRate 96000] [BitDepth 24]`).
+    case streamPlaying = "playing"
 }
 
 /// A format that Music logged for some track. The log does not say which track unless private log data is
@@ -51,15 +59,18 @@ public struct FormatEvent: Equatable, Sendable {
     public var trackName: String?
     public var source: FormatSource
     public var kind: LineKind
+    /// The stream player's item (`0x14486d000`), for stream lines.
+    public var item: String?
 
     public init(date: Date, format: AudioFormat, isLossless: Bool, trackName: String? = nil, source: FormatSource,
-                kind: LineKind? = nil) {
+                kind: LineKind? = nil, item: String? = nil) {
         self.date = date
         self.format = format
         self.isLossless = isLossless
         self.trackName = trackName
         self.source = source
         self.kind = kind ?? (source == .decoderLog ? .decoder : .newItem)
+        self.item = item
     }
 }
 

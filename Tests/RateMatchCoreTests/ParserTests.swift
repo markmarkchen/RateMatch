@@ -35,6 +35,42 @@ struct ParserTests {
     static let decoderInput = "ACAppleLosslessDecoder.cpp:680   (0x117a91d40) Input format:  2 ch,  44100 Hz, alac (0x00000001) from 16-bit source, 4096 frames/packet"
     static let decoderOutput = "ACAppleLosslessDecoder.cpp:683   (0x117a91d40) Output format:  2 ch,  44100 Hz, Int16, interleaved"
 
+    // Captured: the stream player's lines (stream IDs blanked). The video line is from animated cover art.
+    static let variant192 = "<<<< FigStreamPlayer >>>> fpfs_ReportCriticalThroughFigLog: fpfs_ReportVariantSwitchStart: [0x112e798a0]: <0x14486d000>: (203): starting switch up from [<FigAlternate( 0):[0x0] [Pathway (null)] [Score 0.000]>] to [<FigAlternate( 1):[0x117ad1640] [Peak/Avg 5042116/4768057] [AudioOnly] [AudioGroup audio-alac-stereo-192000-24] [alac] [Immersive NONE/MONO/RECT] [StableID x]>]"
+    static let variantAAC = "<<<< FigStreamPlayer >>>> fpfs_ReportCriticalThroughFigLog: fpfs_ReportVariantSwitchStart: [0x112e798a0]: <0x1459d5000>: (166): starting switch up from [<FigAlternate( 0):[0x0] [Pathway (null)] [Score 0.000]>] to [<FigAlternate( 2):[0x1178e4b40] [Peak/Avg 273207/256321] [AudioOnly] [AudioGroup audio-stereo-256] [mp4a.40.2] [Immersive NONE/MONO/RECT] [StableID x]>]"
+    static let variantChange = "<<<< FigStreamPlayer >>>> fpfs_ReportCriticalThroughFigLog: fpfs_ReportVariantSwitchStart: [0x112e798a0]: <0x1459d5000>: (166): starting switch up from [<FigAlternate( 2):[0x1178e4b40] [Peak/Avg 273207/256321] [AudioOnly] [AudioGroup audio-stereo-256] [mp4a.40.2] [Immersive NONE/MONO/RECT] [StableID x]>] to [<FigAlternate( 5):[0x1178db390] [Peak/Avg 1773504/1616164] [AudioOnly] [AudioGroup audio-alac-stereo-44100-24] [alac] [Immersive NONE/MONO/RECT] [StableID x]>]"
+    static let variantVideo = "<<<< FigStreamPlayer >>>> fpfs_ReportCriticalThroughFigLog: fpfs_ReportVariantSwitchStart: [0x117894300]: <0x14317c200>: (22): starting switch up from [<FigAlternate( 0):[0x0] [Pathway (null)] [Score 0.000]>] to [<FigAlternate(28):[0x112ebddb0] [Peak/Avg 25594394/24785269] [2160x2160] [hvc1.2.20000000.H150.B0] [VideoRange SDR] [FrameRate 30.000] [Immersive NONE/MONO/RECT] [StableID x]>]"
+    static let playing192 = "<<<< FigStreamPlayer >>>> fpfs_ReportAudioPlaybackThroughFigLog: [QE Critical][0x112e798a0|]: <0x14486d000|I/OV.104>: [AudioFormat qlac is  decodable] [AudioChannels 2] [Spatialization Eligible yes] [Client permits multi: no, stereo: no] [Spatialization no] [StereoSpatialization no] [Rendition Lossless] [SampleRate 192000] [BitDepth 24]"
+    static let playingAAC = "<<<< FigStreamPlayer >>>> fpfs_ReportAudioPlaybackThroughFigLog: [QE Critical][0x112e798a0|]: <0x1459d5000|I/BD.67>: [AudioFormat qaac is  decodable] [AudioChannels 2] [Spatialization Eligible yes] [Client permits multi: no, stereo: no] [Spatialization no] [StereoSpatialization no] [Rendition Stereo] [SampleRate 44100] [BitDepth 0]"
+
+    @Test func streamVariantLines() throws {
+        let hi = try #require(FormatLogParser.parseMessage(Self.variant192, date: t0))
+        #expect(hi.format == AudioFormat(sampleRate: 192_000, bitDepth: 24))
+        #expect(hi.isLossless)
+        #expect(hi.source == .stream)
+        #expect(hi.kind == .streamVariant)
+        #expect(hi.item == "0x14486d000")
+        let aac = try #require(FormatLogParser.parseMessage(Self.variantAAC, date: t0))
+        #expect(!aac.isLossless)
+        #expect(aac.item == "0x1459d5000")
+        // A switch from AAC to lossless: the version switched to counts.
+        let change = try #require(FormatLogParser.parseMessage(Self.variantChange, date: t0))
+        #expect(change.format == AudioFormat(sampleRate: 44100, bitDepth: 24))
+        #expect(change.isLossless)
+        #expect(FormatLogParser.parseMessage(Self.variantVideo, date: t0) == nil)
+    }
+
+    @Test func streamPlayingLines() throws {
+        let hi = try #require(FormatLogParser.parseMessage(Self.playing192, date: t0))
+        #expect(hi.format == AudioFormat(sampleRate: 192_000, bitDepth: 24))
+        #expect(hi.isLossless)
+        #expect(hi.kind == .streamPlaying)
+        #expect(hi.item == "0x14486d000")
+        let aac = try #require(FormatLogParser.parseMessage(Self.playingAAC, date: t0))
+        #expect(!aac.isLossless)
+        #expect(aac.format == AudioFormat(sampleRate: 44100, bitDepth: nil))
+    }
+
     @Test func newLineWithDepth() throws {
         let e = try #require(FormatLogParser.parseMessage(Self.newWithDepth, date: t0))
         #expect(e.format == AudioFormat(sampleRate: 48000, bitDepth: 24))
@@ -89,6 +125,7 @@ struct ParserTests {
         #expect(parse("play> cm> set positionInMS 0 (0 seconds)") == .seek(milliseconds: 0))
         #expect(parse("play> cm> set positionInMS 156900 (156 seconds)") == .seek(milliseconds: 156_900))
         #expect(parse("play> cm> inserting into queue as next 0x132eb53f0 '<private>', err 0") == .nextQueued)
+        #expect(parse("play> cm> inserting into queue as current '<private>', err 0") == .currentQueued)
         #expect(parse(#"play> cm> starting playback "<private>", start=1"#) == .started)
         #expect(parse("play> cm> set target play rate 1.00") == nil)
         #expect(parse(Self.newHiRes) == nil)

@@ -77,6 +77,23 @@ public enum RateChooser {
         return byBits.values.sorted { $0.bits > $1.bits }
     }
 
+    /// The bits to ask the device for under `setting` (nil: the most it offers). Matching the track takes
+    /// the fewest bits that hold the track's depth (a 24-bit track gets 32 bits on a device without 24), or
+    /// the most when the track's depth is not known.
+    public static func bits(for setting: BitDepthSetting, trackBits: Int?, at rate: Double,
+                            among formats: [DeviceFormat], channels: Int) -> Int? {
+        switch setting {
+        case .highest:
+            return nil
+        case let .fixed(bits):
+            return bits
+        case .matchTrack:
+            guard let track = trackBits, track > 0 else { return nil }
+            let offered = bitDepths(at: rate, among: formats, channels: channels).map(\.bits)
+            return offered.filter { $0 >= track }.min() ?? offered.max()
+        }
+    }
+
     private static func usable(at rate: Double, among formats: [DeviceFormat], channels: Int) -> [DeviceFormat] {
         formats.filter { $0.isLinearPCM && $0.isMixable && $0.channels == channels && $0.supports(rate: rate) }
     }
@@ -85,6 +102,32 @@ public enum RateChooser {
     private static func fewerBits(_ a: DeviceFormat, _ b: DeviceFormat) -> Bool {
         if a.bitsPerChannel != b.bitsPerChannel { return a.bitsPerChannel < b.bitsPerChannel }
         return a.isFloat && !b.isFloat
+    }
+}
+
+/// How a device's bit depth is chosen.
+public enum BitDepthSetting: Equatable, Hashable, Sendable {
+    /// The most bits the device offers: carries every track unchanged, and needs no switch of its own.
+    case highest
+    /// The fewest bits that hold the track's depth, switched at the track boundary.
+    case matchTrack
+    case fixed(Int)
+
+    /// As kept in settings: nil = highest, 0 = match the track, otherwise the bits.
+    public init(stored: Int?) {
+        switch stored {
+        case nil: self = .highest
+        case 0?: self = .matchTrack
+        case let bits?: self = .fixed(bits)
+        }
+    }
+
+    public var stored: Int? {
+        switch self {
+        case .highest: return nil
+        case .matchTrack: return 0
+        case let .fixed(bits): return bits
+        }
     }
 }
 
@@ -146,9 +189,12 @@ public enum SwitchAction: Equatable, Sendable {
 public enum SwitchPlanner {
     /// What to do once a track's format is known.
     /// - Parameter isPlaying: Music is playing, or RateMatch paused it and will resume it.
+    /// - Parameter targetBits: when the bit depth follows the track, the depth wanted; a different
+    ///   `deviceBits` then needs a switch even at the same rate.
     public static func plan(mode: SwitchMode, isPlaying: Bool, canRewind: Bool,
-                            deviceRate: Double, targetRate: Double) -> SwitchAction {
-        if abs(deviceRate - targetRate) < 1 { return .none }
+                            deviceRate: Double, targetRate: Double,
+                            deviceBits: Int? = nil, targetBits: Int? = nil) -> SwitchAction {
+        if abs(deviceRate - targetRate) < 1, sameBits(deviceBits, targetBits) { return .none }
         if !isPlaying || mode == .immediate { return .switchOnly(rate: targetRate) }
         if mode == .restart, canRewind { return .pauseAndSwitch(rate: targetRate, then: .restartTrack) }
         return .pauseAndSwitch(rate: targetRate, then: .resumeTrack)
@@ -157,9 +203,15 @@ public enum SwitchPlanner {
     /// At a track change with a provisional (preloaded) format: pause at once if a switch looks likely, so
     /// less of the new track plays at the old rate.
     public static func shouldPauseEarly(mode: SwitchMode, isPlaying: Bool,
-                                        deviceRate: Double, provisionalTargetRate: Double?) -> Bool {
+                                        deviceRate: Double, provisionalTargetRate: Double?,
+                                        deviceBits: Int? = nil, targetBits: Int? = nil) -> Bool {
         guard mode != .immediate, isPlaying, let target = provisionalTargetRate else { return false }
-        return abs(deviceRate - target) >= 1
+        return abs(deviceRate - target) >= 1 || !sameBits(deviceBits, targetBits)
+    }
+
+    private static func sameBits(_ device: Int?, _ target: Int?) -> Bool {
+        guard let device, let target else { return true }
+        return device == target
     }
 
     /// After an early pause whose switch turned out unnecessary (or impossible): how to continue.

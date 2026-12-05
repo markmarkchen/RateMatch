@@ -26,6 +26,15 @@ public struct ResolverConfig: Equatable, Sendable {
     public var restartPosition: TimeInterval = 2
     /// Music's "played to its end" line up to this long before a track change makes the change natural.
     public var endWindow: TimeInterval = 3
+    /// The stream player's first line for a new item within this time after Music inserts a track into its
+    /// queue belongs to that track (seen: 0.06–0.11 s).
+    public var queueWindow: TimeInterval = 2
+    /// A stream item that started up to this long before the change notification is the new track's (the
+    /// preloaded item reports playing a few ms before Music's notification).
+    public var notificationDelay: TimeInterval = 1
+    /// While Apple Music streams play, how long to wait after Music queues the next track for the stream
+    /// player to report the current one (it reported 0.4–0.5 s later when Music reused an item it had).
+    public var streamGrace: TimeInterval = 1
 
     public init(freshWindow: TimeInterval = 3.0, raceWindow: TimeInterval = 0.5, lateWindow: TimeInterval = 0,
                 duplicateWindow: TimeInterval = 1.0, rereadWindow: TimeInterval = 2.0,
@@ -56,6 +65,9 @@ public enum Resolution: String, Sendable {
     case reread = "read again at restart"
     /// The decoder line Music logged when the user seeked, which differed from what was known.
     case seek = "corrected after a seek"
+    /// Music's stream player, for Apple Music streams: the version it chose for this track's item, or what it
+    /// reported playing.
+    case stream = "stream player"
 }
 
 public enum DropReason: String, Sendable {
@@ -65,6 +77,12 @@ public enum DropReason: String, Sendable {
     case repeatReport = "repeat report"
     case decoderDuringPlayback = "decoder line during playback"
     case confirmed = "confirms the current format"
+    /// Music's stream player already gave this track's (or the next track's) format.
+    case streamKnown = "the stream player already gave it"
+    /// A stream item of another track (the previous one, replayed for a moment after a pick).
+    case otherItem = "an item of another track"
+    /// A stream item Music did not just queue, which RateMatch cannot place.
+    case unknownItem = "an item RateMatch cannot place"
 }
 
 public enum ResolverOutput: Equatable, Sendable {
@@ -92,6 +110,10 @@ public enum ResolverOutput: Equatable, Sendable {
 ///   preloaded format is used if there is one.
 /// - After a restart, the first decoder line is the current track's: Music rebuilds the current track's
 ///   decoder first.
+/// - For Apple Music streams, the stream player's lines name their item, so no timing is needed: an item that
+///   Music inserts into its queue as current is the starting track's, one inserted as next is the next
+///   track's, and when the next item starts playing it is the new current track's. These lines win over the
+///   others.
 public final class TrackFormatResolver {
     public var config: ResolverConfig
 
@@ -122,6 +144,20 @@ public final class TrackFormatResolver {
     private var startedAt: Date?
     private var nextQueuedAt: Date?
 
+    /// The stream player's items (Apple Music streams) of the current track and of the next one.
+    public private(set) var currentItem: String?
+    public private(set) var nextItem: String?
+    /// When the next item was queued.
+    private var nextItemSince: Date?
+    /// Music's last "inserting into queue as current/next": the next new item takes that role.
+    private var queueMarker: (isCurrent: Bool, date: Date)?
+    /// A stream item that started for a track whose change notification has not come yet.
+    private var streamStart: FormatEvent?
+    /// The previous track's item, which Music may report playing for a moment after a pick.
+    private var previousItem: String?
+    /// The stream player's last line: Apple Music streams are in use.
+    private var lastStreamLineAt: Date?
+
     public init(config: ResolverConfig = ResolverConfig()) {
         self.config = config
     }
@@ -145,6 +181,13 @@ public final class TrackFormatResolver {
         lastItemEndedLine = nil
         startedAt = nil
         nextQueuedAt = nil
+        currentItem = nil
+        nextItem = nil
+        nextItemSince = nil
+        queueMarker = nil
+        streamStart = nil
+        previousItem = nil
+        lastStreamLineAt = nil
     }
 
     /// Format lines and seeks logged up to `date` are caused by RateMatch (its rewind) and are ignored.
@@ -175,6 +218,19 @@ public final class TrackFormatResolver {
         windowDeadline = nil
         rereading = false
         lastResolvingLine = nil
+
+        // The stream player: the previous track's item is done. An item that started just before this
+        // notification is the new track's.
+        previousItem = currentItem
+        currentItem = nil
+        if let start = streamStart, let item = start.item,
+           time.timeIntervalSince(start.date) <= config.notificationDelay,
+           start.date.timeIntervalSince(time) <= config.raceWindow {
+            streamStart = nil
+            adoptCurrentItem(item)
+            if start.isLossless { return resolve(start.format, via: .stream, clearingNext: true) }
+        }
+        streamStart = nil
 
         if let next = pendingNext, let nextName = next.trackName, let name {
             if nextName == name { return resolve(next.format, via: .named, clearingNext: true) }
@@ -208,13 +264,23 @@ public final class TrackFormatResolver {
             startedAt = e.date
             return []
 
+        case .currentQueued:
+            queueMarker = (true, e.date)
+            return []
+
         case .nextQueued:
+            queueMarker = (false, e.date)
             nextQueuedAt = e.date
             // Music queues the following track once the current one has loaded, so the current track's own
             // lines have come: close its window.
             if let deadline = windowDeadline, !rereading, e.date <= deadline, isForCurrentTrack(e.date) {
                 if currentResolution != nil {
                     windowDeadline = nil
+                    return []
+                }
+                // While streams play, the stream player may still report this track: wait a little for it.
+                if let last = lastStreamLineAt, e.date.timeIntervalSince(last) < 600 {
+                    windowDeadline = min(deadline, e.date.addingTimeInterval(config.streamGrace))
                     return []
                 }
                 return windowExpired(at: deadline)
@@ -254,6 +320,8 @@ public final class TrackFormatResolver {
     // MARK: format lines
 
     public func formatSeen(_ event: FormatEvent) -> [ResolverOutput] {
+        // Stream lines name their item, so RateMatch's own rewind cannot mislead them.
+        if event.source == .stream { return streamLine(event) }
         // RateMatch's rewind makes Music rebuild decoders; it never loads a new item.
         if isSelfInduced(event.date), event.kind != .newItem { return [.dropped(event, reason: .selfInduced)] }
         guard event.isLossless else { return [.dropped(event, reason: .lossy)] }
@@ -271,6 +339,10 @@ public final class TrackFormatResolver {
         }
 
         let forNextTrack = isForNextTrack(event.date)
+
+        // The stream player gave the current track's format. Until Music queues the next track, Music's own
+        // lines are that track's (they come up to 2 s after the stream player's).
+        if currentResolution == .stream, !forNextTrack { return [.dropped(event, reason: .streamKnown)] }
 
         // The same load as the line that gave the current track's format (its decoder line, then
         // Music's line). A line for the following track is never one.
@@ -290,6 +362,7 @@ public final class TrackFormatResolver {
         // Inside the fresh window: the new track's own line. Any earlier preload was for a track that
         // did not play, or for this one.
         if inWindow(event.date), !rereading, currentTrackID != nil, !forNextTrack {
+            if currentResolution == .stream { return [.dropped(event, reason: .streamKnown)] }
             if currentResolution != nil, currentFormat?.sampleRate == event.format.sampleRate {
                 return [.dropped(event, reason: .duplicate)]
             }
@@ -305,8 +378,11 @@ public final class TrackFormatResolver {
         }
         recentLine = event
 
+        // The stream player already gave the next track's format, tied to its item.
+        if pendingNext?.source == .stream { return [.dropped(event, reason: .streamKnown)] }
+
         // A late line when the current format was only a guess (or unknown) corrects it.
-        if let change = changeTime, config.lateWindow > 0, !forNextTrack,
+        if let change = changeTime, config.lateWindow > 0, currentResolution != .stream, !forNextTrack,
            event.date.timeIntervalSince(change) <= config.freshWindow + config.lateWindow,
            currentResolution == nil || (currentResolution == .preloaded && !changeWasNatural) {
             return resolve(event.format, via: .late, clearingNext: false)
@@ -349,11 +425,86 @@ public final class TrackFormatResolver {
             return [.unresolved(trackID: id)]
         }
         if currentResolution != nil { return [] }
-        // A preload logged for this track, not one logged after it for the track that follows.
-        if let next = pendingNext, !isForNextTrack(next.date) {
+        // A preload logged for this track, not one logged after it for the track that follows. A stream
+        // preload belongs to the queued item, which did not start (it would have reported playing).
+        if let next = pendingNext, next.source != .stream, !isForNextTrack(next.date) {
             return resolve(next.format, via: .preloaded, clearingNext: true)
         }
         return [.unresolved(trackID: id)]
+    }
+
+    // MARK: Music's stream player
+
+    private func streamLine(_ e: FormatEvent) -> [ResolverOutput] {
+        lastStreamLineAt = e.date
+        guard let item = e.item else { return [.dropped(e, reason: .unknownItem)] }
+        if item != currentItem, item != nextItem, e.kind == .streamPlaying {
+            // Music started the new track from an item it already had (no queue event for it): an item
+            // other than the previous track's, playing soon after the change, is the new track's.
+            guard currentItem == nil, item != previousItem, let change = changeTime, e.date >= change,
+                  e.date.timeIntervalSince(change) <= config.freshWindow
+            else { return [.dropped(e, reason: .otherItem)] }
+            adoptCurrentItem(item)
+        } else if item != currentItem, item != nextItem {
+            // Only a new item that Music has just inserted into its queue can be placed.
+            guard let marker = queueMarker, e.date >= marker.date,
+                  e.date.timeIntervalSince(marker.date) <= config.queueWindow
+            else { return [.dropped(e, reason: .unknownItem)] }
+            queueMarker = nil
+            if !marker.isCurrent {
+                nextItem = item
+                nextItemSince = e.date
+                if pendingNext?.source == .stream { pendingNext = nil }
+            } else if notifiedOfLatestStart(), let change = changeTime,
+                      e.date.timeIntervalSince(change) <= config.freshWindow {
+                adoptCurrentItem(item)
+            } else {
+                // The starting track's change notification has not come yet.
+                streamStart = e
+                return []
+            }
+        } else if item == nextItem, e.kind == .streamPlaying {
+            // The queued track started (at a natural end, or with the next button). Music reports it a few
+            // ms before its change notification; with the next button, just after it.
+            guard let change = changeTime, let since = nextItemSince, change > since, currentItem == nil,
+                  e.date.timeIntervalSince(change) <= config.freshWindow
+            else {
+                streamStart = e
+                return []
+            }
+            adoptCurrentItem(item)
+        }
+
+        guard e.isLossless else { return [.dropped(e, reason: .lossy)] }
+        if item == currentItem {
+            if let known = currentFormat, currentResolution != nil, known.sampleRate == e.format.sampleRate,
+               e.format.bitDepth == nil || e.format.bitDepth == known.bitDepth {
+                return [.dropped(e, reason: .confirmed)]
+            }
+            return resolve(e.format, via: .stream, clearingNext: false)
+        }
+        if let known = pendingNext, known.item == item, known.format == e.format { return [] }
+        pendingNext = e
+        return [.nextLoaded(format: e.format)]
+    }
+
+    /// The change notification for Music's latest "starting playback" has come.
+    private func notifiedOfLatestStart() -> Bool {
+        guard let change = changeTime else { return false }
+        guard let started = startedAt else { return true }
+        return change >= started.addingTimeInterval(-config.raceWindow)
+    }
+
+    /// `item` is the current track's. The queued item is done if it is this one, or if it was queued for the
+    /// previous track (a pick replaced it).
+    private func adoptCurrentItem(_ item: String) {
+        currentItem = item
+        let queuedBefore = nextItemSince.flatMap { since in changeTime.map { since < $0 } } ?? false
+        if nextItem != nil, item == nextItem || queuedBefore {
+            nextItem = nil
+            nextItemSince = nil
+            if pendingNext?.source == .stream { pendingNext = nil }
+        }
     }
 
     public func resolvedByScript(trackID: String, format: AudioFormat) -> [ResolverOutput] {

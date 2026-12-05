@@ -163,17 +163,19 @@ struct PanelView: View {
         }
     }
 
+    /// Tags: -1 = the most the device offers, 0 = match the track, otherwise the bits.
     private func bitDepthRow(_ device: OutputDevice) -> some View {
-        let chosen = model.bitDepth(for: device.uid)
+        let setting = model.bitDepthSetting(for: device.uid)
         return GridRow {
             Text("Bit depth")
-            Picker("Bit depth", selection: Binding(get: { chosen ?? 0 },
-                                                   set: { model.chooseBitDepth($0 == 0 ? nil : $0) })) {
-                Text("Highest" + (model.outputDepths.first.map { " (\($0.label))" } ?? "")).tag(0)
+            Picker("Bit depth", selection: Binding(get: { setting.stored ?? -1 },
+                                                   set: { model.chooseBitDepth($0 < 0 ? .highest : BitDepthSetting(stored: $0)) })) {
+                Text("Highest" + (model.outputDepths.first.map { " (\($0.label))" } ?? "")).tag(-1)
+                Text("Match the track").tag(0)
                 Divider()
                 ForEach(model.outputDepths) { depth in Text(depth.label).tag(depth.bits) }
-                if let chosen, !model.outputDepths.contains(where: { $0.bits == chosen }) {
-                    Text("\(chosen)-bit (not offered at this rate)").tag(chosen)
+                if case let .fixed(bits) = setting, !model.outputDepths.contains(where: { $0.bits == bits }) {
+                    Text("\(bits)-bit (not offered at this rate)").tag(bits)
                 }
             }
             .labelsHidden()
@@ -295,6 +297,7 @@ struct PanelView: View {
         case .script: return "from the library file"
         case .reread: return "read again at restart"
         case .seek: return "corrected after a seek"
+        case .stream: return "from Music's stream player"
         }
     }
 }

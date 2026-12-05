@@ -12,6 +12,10 @@ import RateMatchSystem
 //                                 resolver would decide; Ctrl-C ends it
 //   switch [--device UID|NAME] [--rates 44100,96000] [--repeat 3]
 //                                 times rate changes on a device, then restores its format
+//   replay --since "YYYY-MM-DD HH:MM:SS" [--until …] [--trace FILE]
+//                                 feeds a past session through the resolver: Music's log, read again with
+//                                 `log show`, and the change notifications in RateMatch's trace file; prints
+//                                 its decisions next to what the app decided then
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
@@ -341,6 +345,110 @@ func runSwitch() {
     RunLoop.main.run()
 }
 
+// MARK: - replay
+
+func runReplay() {
+    guard let since = option("--since") else {
+        print("replay needs --since \"YYYY-MM-DD HH:MM:SS\" (local time)")
+        exit(1)
+    }
+    let until = option("--until")
+    let tracePath = option("--trace") ?? NSString(string: "~/Library/Logs/RateMatch.log").expandingTildeInPath
+    let traceStamp = DateFormatter()
+    traceStamp.locale = Locale(identifier: "en_US_POSIX")
+    traceStamp.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+    func when(_ text: String) -> Date? {
+        traceStamp.date(from: text) ?? traceStamp.date(from: text + ".000") ?? traceStamp.date(from: text + ":00.000")
+    }
+    guard let start = when(since) else { print("Cannot read the time \(since)"); exit(1) }
+    let end = until.flatMap(when) ?? .distantFuture
+
+    enum Input {
+        case log(LogLine)
+        case notify(id: String, playing: Bool, length: Double?, title: String)
+        case ownRewind
+        case app(String)
+    }
+    var inputs: [(date: Date, input: Input)] = []
+
+    // RateMatch's trace: the change notifications, RateMatch's own rewinds, and what the app decided.
+    let trace = (try? String(contentsOfFile: tracePath, encoding: .utf8)) ?? ""
+    for raw in trace.split(separator: "\n") {
+        let line = String(raw)
+        guard line.count > 25, let date = traceStamp.date(from: String(line.prefix(23))), date >= start, date <= end
+        else { continue }
+        let rest = String(line.dropFirst(25))
+        if let m = FormatLogParser.firstMatch(#"^notify (\w+) id=(\S+) len=(\S+) "(.*)"$"#, in: rest) {
+            inputs.append((date, .notify(id: m[1], playing: m[0] == "Playing", length: Double(m[2]), title: m[3])))
+        } else if rest.hasPrefix("event  Restarted the track") {
+            inputs.append((date.addingTimeInterval(-0.3), .ownRewind))
+        } else if rest.hasPrefix("event  Track is") || rest.hasPrefix("event  Music loaded the next track") {
+            inputs.append((date, .app(String(rest.dropFirst(7)))))
+        }
+    }
+
+    // Music's log, read again with the app's predicate.
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/log")
+    process.arguments = ["show", "--style", "ndjson", "--info", "--start", since, "--predicate", LogPredicates.app]
+        + (until.map { ["--end", $0] } ?? [])
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = FileHandle.nullDevice
+    do { try process.run() } catch {
+        print("Could not run log show: \(error)")
+        exit(1)
+    }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    for raw in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+        if let line = FormatLogParser.parseJSONLine(String(raw)) { inputs.append((line.date, .log(line))) }
+    }
+    inputs.sort { $0.date < $1.date }
+
+    let resolver = TrackFormatResolver()
+    var clock = PlayClock()
+    func show(_ date: Date, _ outputs: [ResolverOutput]) {
+        for output in outputs {
+            let text: String
+            switch output {
+            case .dropped: continue
+            case let .provisional(_, f): text = "guess \(f)"
+            case let .resolved(_, f, via): text = "Track is \(f) (\(via.rawValue))"
+            case .unresolved: text = "no format line: the app asks AppleScript"
+            case let .nextLoaded(f): text = "Music loaded the next track: \(f)"
+            case .restarted: text = "restarted: reading the format again"
+            }
+            print("\(stamp(date))  replay  \(text)")
+        }
+    }
+    for (date, input) in inputs {
+        if let deadline = resolver.windowDeadline, date > deadline {
+            show(deadline, resolver.windowExpired(at: deadline.addingTimeInterval(0.01)))
+        }
+        switch input {
+        case let .log(line):
+            if let e = FormatLogParser.formatEvent(from: line) {
+                show(date, resolver.formatSeen(e))
+            } else if let e = FormatLogParser.playerEvent(from: line) {
+                if case let .seek(ms) = e.event, !resolver.isSelfInduced(e.date) {
+                    clock.seeked(to: Double(ms) / 1000, at: e.date)
+                }
+                show(date, resolver.playerEvent(e))
+            }
+        case let .notify(id, playing, length, title):
+            guard let change = clock.update(trackID: id, isPlaying: playing, totalTime: length, at: date) else { continue }
+            print("\(stamp(date))  ------  \(title)")
+            show(date, resolver.trackChanged(id: id, name: nil, at: date, endedNaturally: change.endedNaturally))
+        case .ownRewind:
+            resolver.ignoreLines(through: date.addingTimeInterval(1.8))
+            clock.restarted(at: date, isPlaying: true)
+        case let .app(text):
+            print("\(stamp(date))  app     \(text)")
+        }
+    }
+}
+
 // MARK: - main
 
 switch arguments.first {
@@ -350,12 +458,15 @@ case "timeline":
     runTimeline()
 case "switch":
     runSwitch()
+case "replay":
+    runReplay()
 default:
     print("""
     usage:
       ratematch-probe devices
       ratematch-probe timeline [--seconds N] [--raw FILE] [--no-script]
       ratematch-probe switch [--device UID|NAME] [--rates 44100,96000] [--repeat 3]
+      ratematch-probe replay --since "YYYY-MM-DD HH:MM:SS" [--until …] [--trace FILE]
     """)
     exit(arguments.isEmpty ? 0 : 1)
 }
