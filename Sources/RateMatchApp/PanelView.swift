@@ -16,6 +16,8 @@ struct PanelView: View {
         VStack(alignment: .leading, spacing: 12) {
             nowPlaying
             Divider()
+            switchModes
+            Divider()
             controls
             Divider()
             eventList
@@ -81,6 +83,21 @@ struct PanelView: View {
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
     }
 
+    /// What happens when the rate changes: Restart, Resume or Immediate, with the chosen one explained.
+    private var switchModes: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("When the rate changes").font(.subheadline.weight(.medium))
+            HStack(spacing: 6) {
+                ForEach(SwitchMode.allCases) { mode in modeButton(mode) }
+            }
+            Text(model.mode.explanation)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .disabled(!model.enabled)
+    }
+
     private var controls: some View {
         VStack(alignment: .leading, spacing: 10) {
             Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 8) {
@@ -129,20 +146,6 @@ struct PanelView: View {
                     .disabled(!model.enabled)
                 }
             }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("When the rate changes").font(.subheadline.weight(.medium))
-                Picker("When the rate changes", selection: $model.mode) {
-                    ForEach(SwitchMode.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                Text(model.mode.explanation)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .disabled(!model.enabled)
 
             if let device = model.output, device.isSwitchable {
                 let delay = Binding(get: { model.settleDelay(for: device.uid) },
@@ -195,6 +198,31 @@ struct PanelView: View {
                 .help("Choosing a depth sets it now and turns matching off.")
             }
         }
+    }
+
+    /// One of the three switch modes as a large button, its symbol over its name, styled like the menu-bar choices.
+    private func modeButton(_ mode: SwitchMode) -> some View {
+        let selected = model.mode == mode
+        return Button { model.mode = mode } label: {
+            VStack(spacing: 5) {
+                Image(systemName: mode.symbol)
+                    .font(.system(size: 22, weight: .medium))
+                    .frame(height: 26)
+                Text(mode.title).font(.callout.weight(selected ? .semibold : .regular))
+            }
+            .foregroundStyle(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 8)
+                .fill(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.04)))
+            .overlay(RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.35), lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(mode.explanation)
+        .accessibilityLabel(mode.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var eventList: some View {
@@ -313,6 +341,17 @@ struct PanelView: View {
         case .reread: return "read again at restart"
         case .seek: return "corrected after a seek"
         case .stream: return "from Music's stream player"
+        }
+    }
+}
+
+extension SwitchMode {
+    /// Restart: back to the first note. Resume: pause, then carry on. Immediate: switch on the fly.
+    var symbol: String {
+        switch self {
+        case .restart: return "backward.end.fill"
+        case .resume: return "playpause.fill"
+        case .immediate: return "bolt.fill"
         }
     }
 }

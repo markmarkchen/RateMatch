@@ -70,7 +70,8 @@ public enum AudioDevices {
         let channels = channelCount(id, scope: kAudioObjectPropertyScopeOutput)
         guard channels > 0 else { return nil }
         return OutputDevice(id: id, uid: string(id, kAudioDevicePropertyDeviceUID),
-                            name: string(id, kAudioObjectPropertyName), outputChannels: channels,
+                            name: string(id, kAudioObjectPropertyName).trimmingCharacters(in: .whitespacesAndNewlines),
+                            outputChannels: channels,
                             nominalRate: nominalRate(id), availableRates: availableRates(id),
                             transport: transport(id))
     }
