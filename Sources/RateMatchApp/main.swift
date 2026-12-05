@@ -52,7 +52,7 @@ enum Snapshot {
     /// The light and dark panels side by side, with the popover's rounded corners and a shadow, on a clear
     /// background (so it suits light and dark pages).
     static func showcase(to url: URL) {
-        guard let (light, size) = panel(dark: false), let (dark, _) = panel(dark: true),
+        guard let (light, size) = panel(dark: false), let (dark, _) = panel(dark: true, copied: "Link copied"),
               let lightImage = light.cgImage, let darkImage = dark.cgImage else { return }
         let scale = CGFloat(light.pixelsWide) / size.width
         let margin: CGFloat = 32, gap: CGFloat = 32, radius: CGFloat = 12
@@ -86,15 +86,15 @@ enum Snapshot {
         write(NSBitmapImageRep(cgImage: image), to: url, size: canvas)
     }
 
-    /// The panel drawn with demo data, at the screen's scale.
-    private static func panel(dark: Bool, longNames: Bool = false) -> (NSBitmapImageRep, NSSize)? {
+    /// The panel drawn with demo data, at the screen's scale; `copied` shows the badge a click on the song gives.
+    private static func panel(dark: Bool, longNames: Bool = false, copied: String? = nil) -> (NSBitmapImageRep, NSSize)? {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         app.appearance = appearance
 
         let model = AppModel(demo: true, longNames: longNames)
-        let host = NSHostingView(rootView: PanelView(model: model)
+        let host = NSHostingView(rootView: PanelView(model: model, copied: copied)
             .background(Color(nsColor: .windowBackgroundColor)))
         let size = host.fittingSize
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],

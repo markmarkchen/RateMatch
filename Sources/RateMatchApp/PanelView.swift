@@ -10,6 +10,12 @@ struct PanelView: View {
     @State private var copies = 0
     private static let lookingUp = "Looking up…"
 
+    /// `copied`: the badge a click on the song shows, for the README picture.
+    init(model: AppModel, copied: String? = nil) {
+        self.model = model
+        _copied = State(initialValue: copied)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             nowPlaying
@@ -73,8 +79,9 @@ struct PanelView: View {
                     .font(.caption.weight(.medium))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+                    .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+                    .overlay(Capsule().strokeBorder(.primary.opacity(0.15), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
                     .transition(.opacity)
             }
         }

@@ -16,10 +16,10 @@ playing. It changes the rate at the track boundary, so it doesn't cut into songs
 - **Click the song to copy its Apple Music link.**
 - **Native Swift, light and dark mode.** One network request (the link lookup); nothing cached.
 
-<p align="center"><img src="docs/screenshot.png" alt="The RateMatch panel in light and dark mode: the playing track's format, the next track's, the output's, the rate and bit-depth choices, the switch mode and recent events"></p>
+<p align="center"><img src="docs/screenshot.png" alt="The RateMatch panel in light and dark mode: the playing track's format, the next track's, the output's, the rate and bit-depth choices, the switch mode and recent events; the dark panel shows the Link copied badge after a click on the song"></p>
 
-<p align="center"><sub>The panel, opened from the menu bar (demo data). Right-click the menu-bar item for a short menu with the
-same rate and bit-depth choices and Quit.</sub></p>
+<p align="center"><sub>The panel, opened from the menu bar (demo data); on the right, just after a click on the song copied its
+link. Right-click the menu-bar item for a short menu with the same rate and bit-depth choices and Quit.</sub></p>
 
 When the next track needs a different rate, RateMatch does one of three things (you choose in the panel):
 
