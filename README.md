@@ -97,10 +97,10 @@ open /Applications/RateMatch.app
     since RateMatch started (it started in the middle of the song), RateMatch looks the song up in Apple's
     iTunes Search API, sending its title and artist, and takes only a result with the same title and artist.
     If none matches, the click copies the title, artist and album instead.
-  - The **reload** button (↻, top right) reads the playing track and its format again: Music's log, read back
-    to the track's start, goes through the same matching as live lines. Use it when RateMatch started in the
-    middle of a song (the track's format shows "–"). If the output is at the wrong rate, it switches it and
-    keeps your place. Reading the log takes about half a second per minute of it.
+  - When RateMatch starts while Music plays, it reads the song's format from Music's log: the log, read back to
+    the track's start, goes through the same matching as live lines. If the output is at the wrong rate, it
+    switches it and keeps your place. Reading the log takes about half a second per minute of it.
+  - The **reload** button (↻, top right) does the same at any time.
   - Drag across the recent events to select several lines; Command-C copies them as plain text.
 - The output's numbers are coloured by value, from cool to warm: cyan for 44.1 and 48 kHz (and 16-bit), green
   for 88.2 and 96 kHz (24-bit), amber for 176.4 and 192 kHz (32-bit), coral for 352.8 kHz and up.

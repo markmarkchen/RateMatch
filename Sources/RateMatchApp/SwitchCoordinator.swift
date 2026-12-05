@@ -30,6 +30,8 @@ final class SwitchCoordinator {
     private var reloadTask: Task<Void, Never>?
     /// The last track a reload found playing: a switch for it keeps your place.
     private var reloadedTrack: String?
+    /// The running reload is the one at launch.
+    private var reloadIsLaunch = false
 
     init(model: AppModel, config: ResolverConfig) {
         self.model = model
@@ -269,20 +271,24 @@ final class SwitchCoordinator {
 
     /// Reads again what Music plays and the track's format: Music's log since the track started is replayed
     /// through the resolver, as if RateMatch had been running then. Then the output is switched if it is wrong,
-    /// keeping your place. Reading the log takes about half a second per minute of it.
-    func reload() {
+    /// keeping your place. Reading the log takes about half a second per minute of it. At launch it says nothing
+    /// when Music has no track.
+    func reload(atLaunch: Bool = false) {
         guard reloadingTrack == nil else { return }
         model.refreshDevices()
         guard !pausedByUs else { return model.log("Reload: wait until the switch in progress is done", .app) }
         let track: MusicScripting.NowPlaying
         do {
-            guard let playing = try music.nowPlaying() else { return model.log("Reload: Music has no track", .app) }
+            guard let playing = try music.nowPlaying() else {
+                return atLaunch ? model.trace("launch: Music has no track") : model.log("Reload: Music has no track", .app)
+            }
             track = playing
         } catch MusicScripting.ScriptError.notRunning {
-            return model.log("Reload: Music is not running", .app)
+            return atLaunch ? () : model.log("Reload: Music is not running", .app)
         } catch {
             return report(error)
         }
+        reloadIsLaunch = atLaunch
         reloadingTrack = track.trackID
         model.reloading = true
         model.trackName = track.name
@@ -352,7 +358,8 @@ final class SwitchCoordinator {
         } else {
             model.trackLink = nil
         }
-        if lastInfo?.trackID != id || model.artwork == nil { loadArtwork(for: id) }
+        // At launch the artwork is already there (`loadNowPlaying`).
+        if model.artwork == nil || (lastInfo.map { $0.trackID != id } ?? false) { loadArtwork(for: id) }
         lastInfo = info
         model.trackName = track.name
         model.trackArtist = track.artist
@@ -365,7 +372,7 @@ final class SwitchCoordinator {
         model.nextFormat = resolver.pendingNext?.format
 
         let started = replay.trackStart.map { " (it started at \(Self.clockTime.string(from: $0)))" } ?? ""
-        model.log("Reloaded \(info.displayTitle)\(started)", .track)
+        model.log((reloadIsLaunch ? "Playing: " : "Reloaded ") + info.displayTitle + started, .track)
         for output in replay.outputs { model.trace("reload \(describe(output))") }
         if let format = resolver.currentFormat, let via = resolver.currentResolution {
             apply(format, trackID: id, via: via)

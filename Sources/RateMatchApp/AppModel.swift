@@ -351,6 +351,8 @@ final class AppModel: ObservableObject {
         }
         launchAtLogin = SMAppService.mainApp.status == .enabled
         log("Started. Mode: \(mode.title).")
+        // Music was already playing: read the track's format from its log, as the reload button does.
+        if MusicAppObserver.isRunning { coordinator.reload(atLaunch: true) }
     }
 
     private func musicRunningChanged(_ running: Bool) {
