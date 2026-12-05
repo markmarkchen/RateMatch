@@ -46,6 +46,10 @@ Tracks at the same rate are left alone, so gapless albums stay gapless.
   rate changes. The bit depth is the highest the output offers at that rate unless you chose one. It does not
   follow the track's 16 or 24 bits: the highest depth carries both unchanged, and a depth-only change would
   reset the DAC for nothing. It then waits until CoreAudio confirms the change, plus a per-device *settle time*.
+- **Changing the output mid-song** (in System Settings, Control Center or **Play through**): RateMatch switches
+  the new device to the playing track's rate at once, without pausing. The device change has already
+  interrupted the sound, so the DAC's short mute falls in that gap instead of later in the song. It leaves the
+  device alone when matching is off, when Music has no track, or when **Switch rates on** names another device.
 
 macOS has no exclusive mode that another app can give to Music: hog mode can only be claimed by the app that
 plays. Bit-perfect playback comes from the settings below.

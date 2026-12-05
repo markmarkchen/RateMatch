@@ -296,6 +296,27 @@ final class SwitchCoordinator {
         Task { await self.switchDevice(device, to: target) }
     }
 
+    /// The system output changed (in System Settings, Control Center or the panel) while Music plays on. Switch
+    /// the new device to the track's rate at once, without pausing: the device change has already interrupted
+    /// the sound, so the DAC's short mute falls in that gap instead of later in the song.
+    func outputChanged(to device: OutputDevice) {
+        let now = "Output is now \(device.name)"
+        guard model.enabled else { return model.log(now + "; matching is off") }
+        guard let info = lastInfo, info.state != .stopped else { return model.log(now + "; Music has no track playing") }
+        guard model.targetDevice()?.uid == device.uid else {
+            return model.log(now + "; RateMatch switches only \(model.onlyDeviceName)")
+        }
+        guard device.isSwitchable,
+              let track = resolver.currentFormat,
+              let target = RateChooser.deviceRate(forTrackRate: track.sampleRate, supported: device.availableRates)
+        else {
+            if !device.isSwitchable { return model.log(now + ", which cannot change its rate") }
+            return model.log(now + "; the track's format is not known yet")
+        }
+        model.log(now + "; matching the track (\(track))")
+        Task { await self.switchDevice(device, to: target) }
+    }
+
     /// Matching was turned on: switch to the current track's rate now, if it is known.
     func matchingTurnedOn() {
         guard let device = model.targetDevice(), device.isSwitchable, let track = resolver.currentFormat,

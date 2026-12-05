@@ -194,8 +194,14 @@ final class AppModel: ObservableObject {
             outputFormat = nil
             return
         }
+        let previous = output
         output = d
         updateOutputFormat(id)
+        // The device list and the panel's own choice also land here; act only when the output really changed.
+        if let previous, previous.uid != d.uid {
+            trace("output \(previous.name) → \(d.name) uid=\(d.uid) at \(formatKHz(d.nominalRate)) kHz")
+            coordinator.outputChanged(to: d)
+        }
         let refresh: () -> Void = { [weak self] in
             Task { @MainActor in self?.updateOutputFormat(id) }
         }
