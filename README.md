@@ -93,10 +93,11 @@ open /Applications/RateMatch.app
 **Using it:**
 - **Left-click** the menu-bar icon to open the panel. It shows the track and output formats and recent events,
   and has every setting.
-  - Click the song to copy its Apple Music link. Music's change notification carries it. When none has come
-    since RateMatch started (it started in the middle of the song), RateMatch looks the song up in Apple's
-    iTunes Search API, sending its title and artist, and takes only a result with the same title and artist.
-    If none matches, the click copies the title, artist and album instead.
+  - Click the song to copy its Apple Music link. Music's change notification carries it, and RateMatch keeps
+    the links of the last 500 songs. When it starts in the middle of a song it has no link for, it looks the
+    song up at once in Apple's iTunes Search API (sending its title and artist), so the link is ready before
+    you click; it takes only a result with the same title and artist. If none matches, the click copies the
+    title, artist and album instead.
   - When RateMatch starts while Music plays, it reads the song's format from Music's log: the log, read back to
     the track's start, goes through the same matching as live lines. If the output is at the wrong rate, it
     switches it and keeps your place. Reading the log takes about half a second per minute of it.

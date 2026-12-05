@@ -32,6 +32,14 @@ final class SwitchCoordinator {
     private var reloadedTrack: String?
     /// The running reload is the one at launch.
     private var reloadIsLaunch = false
+    /// Apple Music links by track ID, from notifications and lookups, kept between runs (the latest 500), so
+    /// a song played before has its link at once after a restart.
+    private lazy var savedLinks: [(id: String, link: String)] =
+        (model.defaults.array(forKey: "appleMusicLinks") as? [[String]] ?? []).compactMap {
+            $0.count == 2 ? ($0[0], $0[1]) : nil
+        }
+    /// The lookup in flight, by title and artist: a click while it runs waits for it.
+    private var linkLookup: (key: String, task: Task<String?, Never>)?
 
     init(model: AppModel, config: ResolverConfig) {
         self.model = model
@@ -54,7 +62,9 @@ final class SwitchCoordinator {
         model.trackName = info.name ?? ""
         model.trackArtist = info.artist ?? ""
         model.trackAlbum = info.album ?? ""
-        model.trackLink = info.appleMusicLink(storefront: Self.storefront)
+        let link = info.appleMusicLink(storefront: Self.storefront)
+        if let link, let id = info.trackID { saveLink(link, for: id) }
+        model.trackLink = link ?? info.trackID.flatMap(savedLink)
         guard let id = info.trackID else { return }
         if id != previousID {
             model.artwork = nil
@@ -294,6 +304,12 @@ final class SwitchCoordinator {
         model.trackName = track.name
         model.trackArtist = track.artist
         model.trackAlbum = track.album
+        // The link, while the log is read: saved, or looked up now, so a click finds it ready.
+        if lastInfo?.trackID != track.trackID { model.trackLink = savedLink(for: track.trackID) }
+        if model.trackLink == nil {
+            Task { _ = await self.lookUpLink(name: track.name, artist: track.artist, album: track.album,
+                                             duration: track.duration, id: track.trackID) }
+        }
         reloadTask = Task { [weak self] in
             // From 30 s before the track's position. A track that started earlier (paused, or seeked back):
             // the last 30 minutes.
@@ -353,11 +369,7 @@ final class SwitchCoordinator {
         streamMovedAway = false
 
         var info = track.info
-        if lastInfo?.trackID == id {
-            info.storeURL = lastInfo?.storeURL  // AppleScript does not give it; the notification did.
-        } else {
-            model.trackLink = nil
-        }
+        if lastInfo?.trackID == id { info.storeURL = lastInfo?.storeURL }  // AppleScript does not give it.
         // At launch the artwork is already there (`loadNowPlaying`).
         if model.artwork == nil || (lastInfo.map { $0.trackID != id } ?? false) { loadArtwork(for: id) }
         lastInfo = info
@@ -388,14 +400,42 @@ final class SwitchCoordinator {
     /// started, looked up by title and artist (and kept for the track).
     func songLink() async -> String? {
         if let link = model.trackLink { return link }
-        let name = model.trackName, artist = model.trackArtist
+        let name = model.trackName
         guard !name.isEmpty else { return nil }
-        let duration = lastInfo?.name == name ? lastInfo?.totalTime : nil
-        let link = await StoreLookup.link(name: name, artist: artist, album: model.trackAlbum, duration: duration,
-                                          storefront: Self.storefront)
-        model.trace("link lookup: \(link ?? "no match")")
-        if let link, model.trackName == name, model.trackArtist == artist { model.trackLink = link }
+        let info = lastInfo?.name == name ? lastInfo : nil
+        return await lookUpLink(name: name, artist: model.trackArtist, album: model.trackAlbum,
+                                duration: info?.totalTime, id: info?.trackID)
+    }
+
+    /// Looks the song up once: a second call while the first runs waits for it. The link is shown (if the
+    /// song is still the one in the panel) and saved for the track.
+    private func lookUpLink(name: String, artist: String, album: String, duration: Double?, id: String?) async -> String? {
+        let key = "\(name)\u{1F}\(artist)"
+        if let running = linkLookup, running.key == key { return await running.task.value }
+        let started = Date()
+        let task = Task {
+            await StoreLookup.link(name: name, artist: artist, album: album, duration: duration,
+                                   storefront: Self.storefront)
+        }
+        linkLookup = (key, task)
+        let link = await task.value
+        if linkLookup?.key == key { linkLookup = nil }
+        model.trace(String(format: "link lookup %.2f s: ", Date().timeIntervalSince(started)) + (link ?? "no match"))
+        if let link {
+            if let id { saveLink(link, for: id) }
+            if model.trackLink == nil, model.trackName == name, model.trackArtist == artist { model.trackLink = link }
+        }
         return link
+    }
+
+    private func savedLink(for id: String) -> String? { savedLinks.last { $0.id == id }?.link }
+
+    private func saveLink(_ link: String, for id: String) {
+        guard savedLink(for: id) != link else { return }
+        savedLinks.removeAll { $0.id == id }
+        savedLinks.append((id, link))
+        if savedLinks.count > 500 { savedLinks.removeFirst(savedLinks.count - 500) }
+        model.defaults.set(savedLinks.map { [$0.id, $0.link] }, forKey: "appleMusicLinks")
     }
 
     /// The country of Apple Music links: the Mac's region.
