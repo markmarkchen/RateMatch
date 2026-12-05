@@ -163,22 +163,37 @@ struct PanelView: View {
         }
     }
 
-    /// Tags: -1 = the most the device offers, 0 = match the track, otherwise the bits.
+    /// Laid out like the sample-rate row: a "Match the track" checkbox, then a drop-down that shows the output's
+    /// depth while matching, or the chosen depth otherwise. Tags: -1 = Highest, 0 = not known, otherwise bits.
     private func bitDepthRow(_ device: OutputDevice) -> some View {
         let setting = model.bitDepthSetting(for: device.uid)
+        let shown: Int
+        switch setting {
+        case .matchTrack: shown = model.outputDepthChoice ?? 0
+        case .highest: shown = -1
+        case let .fixed(bits): shown = bits
+        }
         return GridRow {
             Text("Bit depth")
-            Picker("Bit depth", selection: Binding(get: { setting.stored ?? -1 },
-                                                   set: { model.chooseBitDepth($0 < 0 ? .highest : BitDepthSetting(stored: $0)) })) {
-                Text("Highest" + (model.outputDepths.first.map { " (\($0.label))" } ?? "")).tag(-1)
-                Text("Match the track").tag(0)
-                Divider()
-                ForEach(model.outputDepths) { depth in Text(depth.label).tag(depth.bits) }
-                if case let .fixed(bits) = setting, !model.outputDepths.contains(where: { $0.bits == bits }) {
-                    Text("\(bits)-bit (not offered at this rate)").tag(bits)
+            HStack(spacing: 8) {
+                Toggle("Match the track", isOn: Binding(get: { model.matchesTrackBits },
+                                                        set: { model.setMatchesTrackBits($0) }))
+                    .toggleStyle(.checkbox)
+                    .fixedSize()
+                    .help("Use the fewest bits the output offers that hold the track's.")
+                Picker("Bit depth", selection: Binding(get: { shown },
+                                                       set: { model.chooseBitDepth($0 < 0 ? .highest : .fixed($0)) })) {
+                    if shown == 0 { Text("–").tag(0) }
+                    Text("Highest").tag(-1)
+                    Divider()
+                    ForEach(model.outputDepths) { depth in Text(depth.label).tag(depth.bits) }
+                    if case let .fixed(bits) = setting, !model.outputDepths.contains(where: { $0.bits == bits }) {
+                        Text("\(bits)-bit (not offered at this rate)").tag(bits)
+                    }
                 }
+                .labelsHidden()
+                .help("Choosing a depth sets it now and turns matching off.")
             }
-            .labelsHidden()
         }
     }
 

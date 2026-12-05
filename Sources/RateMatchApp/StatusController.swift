@@ -97,6 +97,9 @@ final class StatusController: NSObject {
         menu.addItem(.separator())
 
         menu.addItem(entry("Match the Track's Sample Rate", #selector(toggleEnabled), on: model.enabled))
+        if model.output != nil, !model.outputDepths.isEmpty {
+            menu.addItem(entry("Match the Track's Bit Depth", #selector(toggleBitDepthMatch), on: model.matchesTrackBits))
+        }
         menu.addItem(.separator())
 
         menu.addItem(.sectionHeader(title: "When the Rate Changes"))
@@ -126,16 +129,20 @@ final class StatusController: NSObject {
                 menu.addItem(submenu("Sample Rate", rates))
             }
             if !model.outputDepths.isEmpty {
+                // Like the Sample Rate submenu: while matching, the output's depth is checked.
                 let chosen = model.bitDepthSetting(for: d.uid)
+                let matching = chosen == .matchTrack
                 let depths = NSMenu()
                 depths.addItem(entry("Highest", #selector(chooseBitDepth(_:)), on: chosen == .highest, value: ""))
-                depths.addItem(entry("Match the Track", #selector(chooseBitDepth(_:)), on: chosen == .matchTrack,
-                                     value: "match"))
                 depths.addItem(.separator())
                 for depth in model.outputDepths {
-                    depths.addItem(entry(depth.label, #selector(chooseBitDepth(_:)), on: chosen == .fixed(depth.bits),
-                                         value: String(depth.bits)))
+                    let on = matching ? model.outputDepthChoice == depth.bits : chosen == .fixed(depth.bits)
+                    depths.addItem(entry(depth.label, #selector(chooseBitDepth(_:)), on: on, value: String(depth.bits)))
                 }
+                depths.addItem(.separator())
+                let note = NSMenuItem(title: "Choosing a depth turns matching off", action: nil, keyEquivalent: "")
+                note.isEnabled = false
+                depths.addItem(note)
                 menu.addItem(submenu("Bit Depth", depths))
             }
         }
@@ -194,13 +201,11 @@ final class StatusController: NSObject {
         model.chooseRate(rate)
     }
 
+    @objc private func toggleBitDepthMatch() { model.setMatchesTrackBits(!model.matchesTrackBits) }
+
     @objc private func chooseBitDepth(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String else { return }
-        if raw == "match" {
-            model.chooseBitDepth(.matchTrack)
-        } else {
-            model.chooseBitDepth(Int(raw).map { .fixed($0) } ?? .highest)
-        }
+        model.chooseBitDepth(Int(raw).map { .fixed($0) } ?? .highest)
     }
 
     @objc private func chooseIcon(_ sender: NSMenuItem) {

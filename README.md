@@ -89,17 +89,18 @@ open /Applications/RateMatch.app
 **Using it:**
 - **Left-click** the menu-bar icon to open the panel. It shows the track and output formats and recent events,
   and has every setting.
-- **Right-click** (or Control-click) it for a menu: Match the Track's Sample Rate, the three modes, Play Through
-  (the system output Music plays to), Sample Rate, Bit Depth, Menu Bar Icon (eight symbols or the short rate such as "96k"),
-  Show Panel, Open at Login and Quit.
+- **Right-click** (or Control-click) it for a menu: Match the Track's Sample Rate, Match the Track's Bit Depth,
+  the three modes, Play Through (the system output Music plays to), Sample Rate, Bit Depth, Menu Bar Icon
+  (eight symbols or the short rate such as "96k"), Show Panel, Open at Login and Quit.
 - **Play through** in the panel sets the system output, like Control Center → Sound.
 - **Switch rates on** limits switching to one device; the default is any output that can switch.
 - **Sample rate:** the *Match the track* checkbox turns matching on or off; turning it on switches to the
   current track's rate at once. The drop-down beside it shows the output's rate. Choosing a rate there sets it
   now and unchecks *Match the track*, so the rate stays.
-- **Bit depth** is *Highest* by default. *Match the track* follows each track's bits. Choosing a depth sets it
-  now and for every later switch, where the output offers it at that rate. The choice is kept per output
-  device.
+- **Bit depth** works the same way. Its *Match the track* checkbox follows each track's bits; unchecking it goes
+  back to *Highest*, the default. The drop-down beside it shows the output's depth. Choosing a depth there sets
+  it now and for every later switch, where the output offers it at that rate, and unchecks *Match the track*.
+  The bit-depth choice is kept per output device.
 
 The build is ad-hoc signed, so after a rebuild macOS may refuse the Music permission. To reset it, run
 `tccutil reset AppleEvents local.ratematch.RateMatch`, then allow it again.

@@ -150,6 +150,21 @@ final class AppModel: ObservableObject {
 
     func bitDepthSetting(for uid: String) -> BitDepthSetting { BitDepthSetting(stored: bitDepths[uid]) }
 
+    /// Whether the output's bit depth follows each track (the bit-depth checkbox).
+    var matchesTrackBits: Bool {
+        guard let d = output else { return false }
+        return bitDepthSetting(for: d.uid) == .matchTrack
+    }
+
+    /// Checking matches each track's bits; unchecking goes back to the most the output offers.
+    func setMatchesTrackBits(_ on: Bool) { chooseBitDepth(on ? .matchTrack : .highest) }
+
+    /// The output's bit depth, as the bit-depth drop-down shows it while matching, if the output offers it here.
+    var outputDepthChoice: Int? {
+        guard let bits = outputFormat?.bitDepth, outputDepths.contains(where: { $0.bits == bits }) else { return nil }
+        return bits
+    }
+
     /// The output's rate, as the rate drop-down shows it: the nearest rate the output offers.
     var outputRateChoice: Double? {
         guard let d = output, let rate = outputFormat?.sampleRate, rate > 0 else { return nil }
