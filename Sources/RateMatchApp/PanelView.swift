@@ -83,19 +83,39 @@ struct PanelView: View {
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
     }
 
-    /// What happens when the rate changes: Restart, Resume or Immediate, with the chosen one explained.
+    /// What happens when the rate changes: Restart, Resume or Immediate, with the chosen one explained, and how
+    /// long to wait after a switch before Music plays.
     private var switchModes: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("When the rate changes").font(.subheadline.weight(.medium))
-            HStack(spacing: 6) {
-                ForEach(SwitchMode.allCases) { mode in modeButton(mode) }
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("When the rate changes").font(.subheadline.weight(.medium))
+                HStack(spacing: 6) {
+                    ForEach(SwitchMode.allCases) { mode in modeButton(mode) }
+                }
+                Text(model.mode.explanation)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text(model.mode.explanation)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            .disabled(!model.enabled)
+
+            if let device = model.output, device.isSwitchable {
+                let delay = Binding(get: { model.settleDelay(for: device.uid) },
+                                    set: { model.setSettleDelay($0, for: device.uid) })
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text("Settle time for \(device.name)")
+                        Spacer()
+                        Text(String(format: "%.2f s", delay.wrappedValue)).monospacedDigit()
+                    }
+                    Slider(value: delay, in: 0...2)
+                    Text("Wait after the switch before Music plays, so the DAC has unmuted.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .disabled(!model.enabled || model.mode == .immediate)
+            }
         }
-        .disabled(!model.enabled)
     }
 
     private var controls: some View {
@@ -145,23 +165,6 @@ struct PanelView: View {
                     .labelsHidden()
                     .disabled(!model.enabled)
                 }
-            }
-
-            if let device = model.output, device.isSwitchable {
-                let delay = Binding(get: { model.settleDelay(for: device.uid) },
-                                    set: { model.setSettleDelay($0, for: device.uid) })
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text("Settle time for \(device.name)")
-                        Spacer()
-                        Text(String(format: "%.2f s", delay.wrappedValue)).monospacedDigit()
-                    }
-                    Slider(value: delay, in: 0...2)
-                    Text("Wait after the switch before Music plays, so the DAC has unmuted.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .disabled(!model.enabled || model.mode == .immediate)
             }
         }
     }
