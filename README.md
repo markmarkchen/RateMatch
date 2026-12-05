@@ -82,20 +82,29 @@ When the next track needs a different rate, RateMatch does one of three things (
 macOS has no exclusive mode that another app can give to Music: hog mode can only be claimed by the app that
 plays. Bit-perfect playback comes from the settings below.
 
-## Build and install
+## Install
 
-You need macOS 14 or later and the Command Line Tools (Xcode isn't needed).
+Download `RateMatch-<version>.zip` from [Releases](https://github.com/markmarkchen/RateMatch/releases), unzip
+it, and move RateMatch.app to Applications. It runs on Apple silicon and Intel Macs with macOS 14 or later. Use
+it from an admin account: RateMatch reads Music's log with `log stream`, which macOS allows only to admins.
+
+The app is ad-hoc signed, not notarized, so macOS blocks its first launch. Open it once and click **Done**, then
+click **Open Anyway** in System Settings → Privacy & Security. Or run
+`xattr -dr com.apple.quarantine /Applications/RateMatch.app` before opening it.
+
+1. Quit LosslessSwitcher and remove it from Login Items. Otherwise both apps change the rate.
+2. On the first rate change, macOS asks whether RateMatch may control Music. Allow it.
+3. In the panel, turn on **Open at login** if you want it there.
+
+**Build from source** with the Command Line Tools (Xcode isn't needed):
 
 ```sh
 scripts/build-app.sh       # builds build/RateMatch.app and build/ratematch-probe
 swift test                 # 74 tests: log parsing, track/format matching, log replay, link lookup, rate choice, switch planning
 cp -R build/RateMatch.app /Applications/
 open /Applications/RateMatch.app
+scripts/package-release.sh # a universal app (Apple silicon and Intel), zipped for a release
 ```
-
-1. Quit LosslessSwitcher and remove it from Login Items. Otherwise both apps change the rate.
-2. On the first rate change, macOS asks whether RateMatch may control Music. Allow it.
-3. In the panel, turn on **Open at login** if you want it there.
 
 **Using it:**
 - **Left-click** the menu-bar icon to open the panel. It shows the track and output formats and recent events,
