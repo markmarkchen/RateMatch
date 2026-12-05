@@ -1,7 +1,16 @@
-# RateMatch
+<p align="center"><img src="docs/icon.png" width="128" alt="RateMatch icon"></p>
 
-A menu-bar app that sets your DAC's sample rate to the rate of the track Apple Music is playing. It changes the
-rate at the track boundary, so it doesn't cut into songs.
+<h1 align="center">RateMatch</h1>
+
+<p align="center">Your DAC follows Apple Music's sample rate, switched at the track boundary.</p>
+
+A menu-bar app for macOS 14 or later that sets your DAC's sample rate to the rate of the track Apple Music is
+playing. It changes the rate at the track boundary, so it doesn't cut into songs.
+
+<p align="center"><img src="docs/screenshot.png" alt="The RateMatch panel in light and dark mode: the playing track's format, the next track's, the output's, the rate and bit-depth choices, the switch mode and recent events"></p>
+
+<p align="center"><sub>The panel, opened from the menu bar (demo data). Right-click the menu-bar item for a short menu with the
+same rate and bit-depth choices and Quit.</sub></p>
 
 When the next track needs a different rate, RateMatch does one of three things (you choose in the panel):
 
@@ -137,11 +146,14 @@ Sources/RateMatchApp/      menu-bar app: AppModel, SwitchCoordinator, StatusCont
 Sources/RateMatchProbe/    ratematch-probe
 ```
 
-`RateMatch --snapshot panel.png [--dark]` renders the panel with demo data, to check the layout.
+`RateMatch --snapshot panel.png [--dark] [--long-names]` renders the panel with demo data, to check the
+layout. `RateMatch --showcase docs/screenshot.png` makes the picture at the top of this page. Neither touches
+your settings.
 
 The app icon is drawn by `scripts/make-icon.swift` (one sine wave, sampled sparsely before the track boundary
 and densely after it). To change it: `swift scripts/make-icon.swift Resources/AppIcon.iconset`, then
-`iconutil -c icns Resources/AppIcon.iconset -o Resources/AppIcon.icns`.
+`iconutil -c icns Resources/AppIcon.iconset -o Resources/AppIcon.icns`, and copy
+`Resources/AppIcon.iconset/icon_128x128@2x.png` to `docs/icon.png`.
 
 ## Limits
 
@@ -154,3 +166,7 @@ and densely after it). To change it: `swift scripts/make-icon.swift Resources/Ap
   at, and macOS resamples them. A rate change made for Music causes a short dropout in them.
 - RateMatch acts on the system output, because Music always plays there. **Switch rates on → Only …** limits it
   to one device.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -76,7 +76,8 @@ final class AppModel: ObservableObject {
     @Published var losslessSwitcherRunning = false
     @Published var launchAtLogin = false
 
-    let defaults = UserDefaults.standard
+    /// The user's settings, or for a snapshot an empty domain of its own, so demo data never reaches them.
+    let defaults: UserDefaults
     let isDemo: Bool
     private(set) var coordinator: SwitchCoordinator!
     private var streamer: LogStreamer?
@@ -88,8 +89,16 @@ final class AppModel: ObservableObject {
     private var restartAttempts = 0
     private var termSource: DispatchSourceSignal?
 
-    init(demo: Bool = false) {
+    /// `demo` fills the panel with made-up data for snapshots; `longNames` makes its names long enough to test
+    /// wrapping.
+    init(demo: Bool = false, longNames: Bool = false) {
         isDemo = demo
+        if demo {
+            UserDefaults.standard.removePersistentDomain(forName: Self.demoSuite)
+            defaults = UserDefaults(suiteName: Self.demoSuite)!
+        } else {
+            defaults = .standard
+        }
         enabled = defaults.object(forKey: "enabled") as? Bool ?? true
         mode = SwitchMode(rawValue: defaults.string(forKey: "mode") ?? "") ?? .restart
         onlyDeviceUID = defaults.string(forKey: "onlyDeviceUID") ?? ""
@@ -105,7 +114,7 @@ final class AppModel: ObservableObject {
             lateWindow: defaults.object(forKey: "lateWindow") as? Double ?? 0)
         coordinator = SwitchCoordinator(model: self, config: config)
         if demo {
-            fillDemo()
+            fillDemo(longNames: longNames)
         } else {
             startObservers()
         }
@@ -360,21 +369,40 @@ final class AppModel: ObservableObject {
 
     // MARK: demo (snapshots)
 
-    /// A stand-in cover for the snapshot.
+    /// The settings domain snapshots use; removed again when a snapshot is done.
+    nonisolated static let demoSuite = "local.ratematch.snapshot"
+
+    /// A stand-in cover for the snapshot: a moon in a night sky.
     private static func demoArtwork() -> NSImage {
         NSImage(size: NSSize(width: 128, height: 128), flipped: false) { rect in
-            NSGradient(colors: [NSColor(red: 0.10, green: 0.20, blue: 0.45, alpha: 1),
-                                NSColor(red: 0.55, green: 0.75, blue: 0.95, alpha: 1)])?.draw(in: rect, angle: 60)
-            NSColor.white.withAlphaComponent(0.85).setFill()
-            NSBezierPath(ovalIn: rect.insetBy(dx: 44, dy: 44)).fill()
+            NSGradient(colors: [NSColor(red: 0.05, green: 0.07, blue: 0.20, alpha: 1),
+                                NSColor(red: 0.22, green: 0.30, blue: 0.62, alpha: 1)])?.draw(in: rect, angle: 70)
+            NSColor.white.withAlphaComponent(0.7).setFill()
+            for (x, y, r) in [(22.0, 96.0, 1.6), (40, 70, 1.1), (58, 108, 1.3), (16, 50, 1.0), (104, 36, 1.2),
+                              (70, 84, 0.9)] {
+                NSBezierPath(ovalIn: NSRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r)).fill()
+            }
+            let moon = NSRect(x: 66, y: 54, width: 40, height: 40)
+            let glow = NSGradient(colors: [NSColor(red: 1, green: 0.95, blue: 0.80, alpha: 0.35),
+                                           NSColor(red: 1, green: 0.95, blue: 0.80, alpha: 0)])
+            glow?.draw(in: moon.insetBy(dx: -22, dy: -22), relativeCenterPosition: .zero)
+            NSColor(red: 1, green: 0.96, blue: 0.86, alpha: 1).setFill()
+            NSBezierPath(ovalIn: moon).fill()
             return true
         }
     }
 
-    private func fillDemo() {
-        trackName = "Violin Concerto in D Major, Op. 35: I. Allegro moderato (Live at the Concert Hall, 2024)"
-        trackArtist = "Soloist, Chamber Orchestra & Conductor"
-        trackAlbum = "Violin Concertos and Other Works for Violin, Vol. 2: Live Recordings from the Concert Hall"
+    private func fillDemo(longNames: Bool) {
+        if longNames {
+            trackName = "Violin Concerto in D Major, Op. 35: I. Allegro moderato (Live at the Concert Hall, 2024)"
+            trackArtist = "Soloist, Chamber Orchestra & Conductor"
+            trackAlbum = "Violin Concertos and Other Works for Violin, Vol. 2: Live Recordings from the Concert Hall"
+            losslessSwitcherRunning = true
+        } else {
+            trackName = "Suite bergamasque, L. 75: III. Clair de lune"
+            trackArtist = "Claude Debussy"
+            trackAlbum = "Debussy: Piano Works"
+        }
         artwork = Self.demoArtwork()
         trackFormat = AudioFormat(sampleRate: 96000, bitDepth: 24)
         trackResolution = .preloaded
@@ -392,17 +420,17 @@ final class AppModel: ObservableObject {
         devices = [dac, speakers]
         allOutputs = [dac, speakers]
         settleDelays = ["demo-dac": 0.6]
-        let base = Date(timeIntervalSinceNow: -40)
+        // A fixed time of day, so the picture is the same each time it is made.
+        let base = Calendar.current.date(bySettingHour: 21, minute: 14, second: 2, of: Date()) ?? Date()
         events = [
-            "Track: So What — Miles Davis",
-            "Track is 44.1 kHz / 16-bit (fresh); USB DAC already at 44.1 kHz",
+            "Track: Gymnopédie No. 1 — Erik Satie",
+            "Track is 44.1 kHz / 16-bit (fresh); USB DAC is already at 44.1 kHz",
             "Music loaded the next track: 96 kHz / 24-bit",
-            "Track: Violin Concerto in D Major, Op. 35: I. Allegro moderato (previous played to its end)",
-            "Paused Music: the new track is 96 kHz / 24-bit (preloaded)",
+            "Track: \(trackName) — \(trackArtist) (previous one played to its end)",
+            "Track is 96 kHz / 24-bit (preloaded); pausing to switch",
             "USB DAC → 96 kHz in 212 ms (physical format 32-bit)",
             "Restarted the track from 0:00 after 0.60 s settle",
             "Music loaded the next track: 44.1 kHz / 16-bit",
-        ].enumerated().map { EventLine(date: base.addingTimeInterval(Double($0.offset) * 4), text: $0.element) }
-        losslessSwitcherRunning = true
+        ].enumerated().map { EventLine(date: base.addingTimeInterval(Double($0.offset) * 3), text: $0.element) }
     }
 }
