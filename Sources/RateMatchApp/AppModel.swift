@@ -11,10 +11,16 @@ enum MenuBarStyle: String, CaseIterable, Identifiable {
     var title: String { self == .icon ? "Icon" : "Rate" }
 }
 
+/// What an event is about, for its symbol and colour in the event list.
+enum EventKind {
+    case track, format, next, switched, playback, setting, app, problem
+}
+
 struct EventLine: Identifiable {
     let id = UUID()
     let date: Date
     let text: String
+    var kind: EventKind = .app
 }
 
 /// Settings, what the panel shows, and the system observers. The switching itself is in `SwitchCoordinator`.
@@ -176,7 +182,7 @@ final class AppModel: ObservableObject {
         guard let d = output else { return }
         if enabled {
             enabled = false
-            log("Matching off: \(d.name) stays at the rate you chose")
+            log("Matching off: \(d.name) stays at the rate you chose", .setting)
         }
         coordinator.manualFormatChanged(device: d, rate: rate)
     }
@@ -186,9 +192,9 @@ final class AppModel: ObservableObject {
         guard let d = output, setting != bitDepthSetting(for: d.uid) else { return }
         bitDepths[d.uid] = setting.stored
         switch setting {
-        case .highest: log("Bit depth of \(d.name): the most it offers")
-        case .matchTrack: log("Bit depth of \(d.name): matches each track")
-        case let .fixed(bits): log("Bit depth of \(d.name) set to \(bits)-bit")
+        case .highest: log("Bit depth of \(d.name): the most it offers", .setting)
+        case .matchTrack: log("Bit depth of \(d.name): matches each track", .setting)
+        case let .fixed(bits): log("Bit depth of \(d.name) set to \(bits)-bit", .setting)
         }
         coordinator.manualFormatChanged(device: d)
     }
@@ -203,7 +209,8 @@ final class AppModel: ObservableObject {
     func setSystemOutput(uid: String) {
         guard uid != output?.uid, let d = allOutputs.first(where: { $0.uid == uid }) else { return }
         let status = AudioDevices.setDefaultOutputDevice(d.id)
-        log(status == noErr ? "System output → \(d.name)" : "Could not make \(d.name) the output (status \(status))")
+        log(status == noErr ? "System output → \(d.name)" : "Could not make \(d.name) the output (status \(status))",
+            status == noErr ? .setting : .problem)
         refreshDevices()
     }
 
@@ -243,8 +250,8 @@ final class AppModel: ObservableObject {
 
     // MARK: events
 
-    func log(_ text: String) {
-        events.append(EventLine(date: Date(), text: text))
+    func log(_ text: String, _ kind: EventKind = .app) {
+        events.append(EventLine(date: Date(), text: text, kind: kind))
         if events.count > 40 { events.removeFirst(events.count - 40) }
         trace("event  " + text)
     }
@@ -367,14 +374,14 @@ final class AppModel: ObservableObject {
             logProblem = nil
         } catch {
             logProblem = "Could not read Music's log: \(error.localizedDescription)"
-            log("Could not start the log stream: \(error.localizedDescription)")
+            log("Could not start the log stream: \(error.localizedDescription)", .problem)
         }
     }
 
     private func streamEnded(_ status: Int32) {
         streamer = nil
         logProblem = "Music's log stream stopped (status \(status))."
-        log("Log stream stopped (status \(status))")
+        log("Log stream stopped (status \(status))", .problem)
         guard MusicAppObserver.isRunning, restartAttempts < 5 else { return }
         restartAttempts += 1
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -388,7 +395,7 @@ final class AppModel: ObservableObject {
         do {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
         } catch {
-            log("Open at login: \(error.localizedDescription)")
+            log("Open at login: \(error.localizedDescription)", .problem)
         }
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
@@ -448,15 +455,18 @@ final class AppModel: ObservableObject {
         settleDelays = ["demo-dac": 0.6]
         // A fixed time of day, so the picture is the same each time it is made.
         let base = Calendar.current.date(bySettingHour: 21, minute: 14, second: 2, of: Date()) ?? Date()
-        events = [
-            "Track: Gymnopédie No. 1 — Erik Satie",
-            "Track is 44.1 kHz / 16-bit (fresh); USB DAC is already at 44.1 kHz",
-            "Music loaded the next track: 96 kHz / 24-bit",
-            "Track: \(trackName) — \(trackArtist) (previous one played to its end)",
-            "Track is 96 kHz / 24-bit (preloaded); pausing to switch",
-            "USB DAC → 96 kHz in 212 ms (physical format 32-bit)",
-            "Restarted the track from 0:00 after 0.60 s settle",
-            "Music loaded the next track: 44.1 kHz / 16-bit",
-        ].enumerated().map { EventLine(date: base.addingTimeInterval(Double($0.offset) * 3), text: $0.element) }
+        let lines: [(EventKind, String)] = [
+            (.track, "Track: Gymnopédie No. 1 — Erik Satie"),
+            (.format, "Track is 44.1 kHz / 16-bit (fresh); USB DAC is already at 44.1 kHz"),
+            (.next, "Music loaded the next track: 96 kHz / 24-bit"),
+            (.track, "Track: \(trackName) — \(trackArtist) (previous one played to its end)"),
+            (.format, "Track is 96 kHz / 24-bit (preloaded); pausing to switch"),
+            (.switched, "USB DAC → 96 kHz in 212 ms (physical format 32-bit)"),
+            (.playback, "Restarted the track from 0:00 after 0.60 s settle"),
+            (.next, "Music loaded the next track: 44.1 kHz / 16-bit"),
+        ]
+        events = lines.enumerated().map {
+            EventLine(date: base.addingTimeInterval(Double($0.offset) * 3), text: $0.element.1, kind: $0.element.0)
+        }
     }
 }

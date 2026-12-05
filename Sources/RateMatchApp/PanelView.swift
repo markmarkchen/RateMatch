@@ -235,10 +235,13 @@ struct PanelView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(model.events.suffix(20)) { e in
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
                                 Text(Self.timeFormatter.string(from: e.date))
                                     .monospacedDigit()
                                     .foregroundStyle(.tertiary)
+                                Text(Image(systemName: e.kind.symbol))
+                                    .foregroundStyle(e.kind.color)
+                                    .frame(width: 14)
                                 Text(e.text)
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -356,5 +359,40 @@ extension SwitchMode {
         case .resume: return "playpause.fill"
         case .immediate: return "bolt.fill"
         }
+    }
+}
+
+extension EventKind {
+    var symbol: String {
+        switch self {
+        case .track: return "music.note"
+        case .format: return "waveform"
+        case .next: return "text.line.first.and.arrowtriangle.forward"
+        case .switched: return "arrow.left.arrow.right"
+        case .playback: return "playpause"
+        case .setting: return "slider.horizontal.3"
+        case .app: return "info.circle"
+        case .problem: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    /// Cyan for a switch done (where the output is now), amber for the next track (where it goes next), orange
+    /// for a problem; the rest stay grey.
+    var color: Color {
+        switch self {
+        case .switched: return Self.adaptive(light: 0x006D99, dark: 0x46C8FF)
+        case .next: return Self.adaptive(light: 0xB86E00, dark: 0xFFC54D)
+        case .problem: return .orange
+        default: return .secondary
+        }
+    }
+
+    /// A colour with a light- and a dark-mode value, each with enough contrast on the panel's background.
+    private static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                           blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        })
     }
 }

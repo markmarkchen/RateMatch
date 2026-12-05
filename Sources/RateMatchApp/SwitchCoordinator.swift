@@ -48,7 +48,7 @@ final class SwitchCoordinator {
         guard let change = clock.update(trackID: id, isPlaying: isPlaying, totalTime: info.totalTime, at: now) else {
             if isPlaying, pausedByUs, now > ownCommandsUntil {
                 pausedByUs = false
-                model.log("You resumed playback; RateMatch will not resume it again")
+                model.log("You resumed playback; RateMatch will not resume it again", .playback)
             }
             return
         }
@@ -58,7 +58,7 @@ final class SwitchCoordinator {
         model.trackFormat = nil
         model.trackResolution = nil
         let outputs = resolver.trackChanged(id: id, name: info.name, at: now, endedNaturally: change.endedNaturally)
-        model.log("Track: \(info.displayTitle)" + (resolver.changeWasNatural ? " (previous one played to its end)" : ""))
+        model.log("Track: \(info.displayTitle)" + (resolver.changeWasNatural ? " (previous one played to its end)" : ""), .track)
         handle(outputs)
         scheduleWindow()
     }
@@ -114,9 +114,9 @@ final class SwitchCoordinator {
             case let .unresolved(trackID):
                 askScript(trackID: trackID)
             case let .nextLoaded(format):
-                model.log("Music loaded the next track: \(format)")
+                model.log("Music loaded the next track: \(format)", .next)
             case .restarted:
-                model.log("You restarted the track: reading its format again")
+                model.log("You restarted the track: reading its format again", .playback)
                 scheduleWindow()
             case .dropped:
                 break
@@ -163,7 +163,7 @@ final class SwitchCoordinator {
                                              provisionalTargetRate: target, deviceBits: depth.deviceBits,
                                              targetBits: depth.matchesTrack ? depth.bits : nil)
         else { return }
-        if pauseMusic() { model.log("Paused Music: the new track is probably \(guess)") }
+        if pauseMusic() { model.log("Paused Music: the new track is probably \(guess)", .playback) }
     }
 
     private func apply(_ format: AudioFormat, trackID: String, via: Resolution) {
@@ -173,13 +173,13 @@ final class SwitchCoordinator {
         let gen = generation
         guard model.enabled else { return continueAfterPause(gen) }
         guard let device = model.targetDevice() else {
-            model.log("Track is \(format); the output is not one RateMatch switches")
+            model.log("Track is \(format); the output is not one RateMatch switches", .format)
             return continueAfterPause(gen)
         }
         guard device.isSwitchable,
               let target = RateChooser.deviceRate(forTrackRate: format.sampleRate, supported: device.availableRates)
         else {
-            model.log("Track is \(format); \(device.name) cannot change its rate")
+            model.log("Track is \(format); \(device.name) cannot change its rate", .format)
             return continueAfterPause(gen)
         }
 
@@ -198,15 +198,15 @@ final class SwitchCoordinator {
         let depthNote = depth.matchesTrack ? (depth.bits.map { " at \($0)-bit" } ?? "") : ""
         switch action {
         case .none:
-            model.log("Track is \(format) (\(via.rawValue))\(fit); \(device.name) is already at \(formatKHz(target)) kHz\(depthNote)")
+            model.log("Track is \(format) (\(via.rawValue))\(fit); \(device.name) is already at \(formatKHz(target)) kHz\(depthNote)", .format)
             continueAfterPause(gen)
 
         case let .switchOnly(rate):
-            model.log("Track is \(format) (\(via.rawValue))\(fit); switching without pausing")
+            model.log("Track is \(format) (\(via.rawValue))\(fit); switching without pausing", .format)
             Task { await self.switchDevice(device, to: rate, bits: depth.bits) }
 
         case let .pauseAndSwitch(rate, then):
-            model.log("Track is \(format) (\(via.rawValue))\(fit); pausing to switch")
+            model.log("Track is \(format) (\(via.rawValue))\(fit); pausing to switch", .format)
             if !pausedByUs, !pauseMusic() {
                 // Without control of Music, fall back to switching while it plays.
                 Task { await self.switchDevice(device, to: rate, bits: depth.bits) }
@@ -231,7 +231,7 @@ final class SwitchCoordinator {
                 handle(resolver.resolvedByScript(trackID: trackID, format: AudioFormat(sampleRate: rate)))
                 return
             }
-            model.log("No format found for this track (\(details.trackClass)); rate left as it is")
+            model.log("No format found for this track (\(details.trackClass)); rate left as it is", .format)
         } catch {
             report(error)
         }
@@ -315,19 +315,19 @@ final class SwitchCoordinator {
     /// the sound, so the DAC's short mute falls in that gap instead of later in the song.
     func outputChanged(to device: OutputDevice) {
         let now = "Output is now \(device.name)"
-        guard model.enabled else { return model.log(now + "; matching is off") }
-        guard let info = lastInfo, info.state != .stopped else { return model.log(now + "; Music has no track playing") }
+        guard model.enabled else { return model.log(now + "; matching is off", .setting) }
+        guard let info = lastInfo, info.state != .stopped else { return model.log(now + "; Music has no track playing", .setting) }
         guard model.targetDevice()?.uid == device.uid else {
-            return model.log(now + "; RateMatch switches only \(model.onlyDeviceName)")
+            return model.log(now + "; RateMatch switches only \(model.onlyDeviceName)", .setting)
         }
         guard device.isSwitchable,
               let track = resolver.currentFormat,
               let target = RateChooser.deviceRate(forTrackRate: track.sampleRate, supported: device.availableRates)
         else {
-            if !device.isSwitchable { return model.log(now + ", which cannot change its rate") }
-            return model.log(now + "; the track's format is not known yet")
+            if !device.isSwitchable { return model.log(now + ", which cannot change its rate", .setting) }
+            return model.log(now + "; the track's format is not known yet", .setting)
         }
-        model.log(now + "; matching the track (\(track))")
+        model.log(now + "; matching the track (\(track))", .setting)
         let bits = bitDepth(for: device, rate: target, trackBits: track.bitDepth).bits
         Task { await self.switchDevice(device, to: target, bits: bits) }
     }
@@ -337,7 +337,7 @@ final class SwitchCoordinator {
         guard let device = model.targetDevice(), device.isSwitchable, let track = resolver.currentFormat,
               let target = RateChooser.deviceRate(forTrackRate: track.sampleRate, supported: device.availableRates)
         else { return }
-        model.log("Matching on: the track is \(track)")
+        model.log("Matching on: the track is \(track)", .format)
         let bits = bitDepth(for: device, rate: target, trackBits: track.bitDepth).bits
         Task { await self.switchDevice(device, to: target, bits: bits) }
     }
@@ -359,11 +359,11 @@ final class SwitchCoordinator {
         let result = await Task.detached { await RateSwitcher.switchDevice(id, to: rate, bits: bits) }.value
         let ms = Int((result.confirmTime * 1000).rounded())
         if result.method == "already set" {
-            model.log("\(device.name) is already at \(result.format)")
+            model.log("\(device.name) is already at \(result.format)", .switched)
         } else if result.succeeded {
-            model.log("\(device.name) → \(formatKHz(rate)) kHz in \(ms) ms (\(result.method))")
+            model.log("\(device.name) → \(formatKHz(rate)) kHz in \(ms) ms (\(result.method))", .switched)
         } else {
-            model.log("\(device.name) did not confirm \(formatKHz(rate)) kHz after \(ms) ms (status \(result.status))")
+            model.log("\(device.name) did not confirm \(formatKHz(rate)) kHz after \(ms) ms (status \(result.status))", .problem)
         }
     }
 
@@ -407,7 +407,7 @@ final class SwitchCoordinator {
             try music.play()
             pausedByUs = false
             let after = settle.map { String(format: " after %.2f s settle", $0) } ?? ""
-            model.log((restarted ? "Restarted the track from 0:00" : "Resumed") + after)
+            model.log((restarted ? "Restarted the track from 0:00" : "Resumed") + after, .playback)
         } catch {
             report(error)
         }
@@ -417,6 +417,6 @@ final class SwitchCoordinator {
         if case MusicScripting.ScriptError.notPermitted = error {
             model.permissionProblem = "RateMatch may not control Music. Allow it in System Settings → Privacy & Security → Automation."
         }
-        model.log("Music: \(error)")
+        model.log("Music: \(error)", .problem)
     }
 }
