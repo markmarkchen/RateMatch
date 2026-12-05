@@ -5,6 +5,8 @@ import SwiftUI
 /// The menu-bar panel.
 struct PanelView: View {
     @ObservedObject var model: AppModel
+    /// Shows "Copied" for a moment after a click on the song copied it.
+    @State private var copied = false
 
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -55,6 +57,20 @@ struct PanelView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .contentShape(Rectangle())
+            .onTapGesture { copySongInfo() }
+            .help(model.trackName.isEmpty ? "" : "Click to copy the title, artist and album")
+            .overlay(alignment: .topTrailing) {
+                if copied {
+                    Label("Copied", systemImage: "checkmark")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(.regularMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+                        .transition(.opacity)
+                }
+            }
             .padding(.bottom, 4)
             row("Track", model.trackFormat.map { fmt in
                 "\(fmt)" + (model.trackResolution.map { " · \(label(for: $0))" } ?? "")
@@ -67,6 +83,19 @@ struct PanelView: View {
                         Text("\($0)").fontWeight(.semibold).foregroundStyle(Palette.signal)
                     } ?? Text("?"))
             } ?? Text("none"))
+        }
+    }
+
+    /// Copies "Title — Artist — Album" to the clipboard.
+    private func copySongInfo() {
+        guard !model.trackName.isEmpty else { return }
+        let text = [model.trackName, model.trackArtist, model.trackAlbum].filter { !$0.isEmpty }
+            .joined(separator: " — ")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        withAnimation(.easeOut(duration: 0.15)) { copied = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            withAnimation(.easeIn(duration: 0.3)) { copied = false }
         }
     }
 
