@@ -405,6 +405,52 @@ struct StreamPlayerTests {
         #expect(r.currentFormat == hiRes192)
     }
 
+    /// 2026-12-05 01:11:03 (a 192 kHz stream): Music started the 192 kHz version, dropped to 48 kHz when the
+    /// bandwidth fell, went back up 2 s later, and played the 48 kHz audio it had buffered for 17 s more. The
+    /// output stays at 192 kHz instead of switching four times mid-song.
+    @Test func streamVersionChangesMidSongDoNotSwitch() {
+        let r = playingTrackA()
+        _ = r.playerEvent(player(20.0, .started))
+        _ = r.trackChanged(id: "B", name: nil, at: at(20.03), endedNaturally: false)
+        _ = r.playerEvent(player(20.17, .currentQueued))
+        #expect(r.formatSeen(variant(20.82, "b", 192_000)) == [.resolved(trackID: "B", format: hiRes192, via: .stream)])
+        let down = variant(22.48, "b", 48000)
+        #expect(r.formatSeen(down) == [.dropped(down, reason: .streamChanged)])
+        let playing48 = playing(24.11, "b", 48000)
+        #expect(r.formatSeen(playing48) == [.dropped(playing48, reason: .streamChanged)])
+        let up = variant(24.41, "b", 192_000)
+        #expect(r.formatSeen(up) == [.dropped(up, reason: .confirmed)])
+        let buffered48 = playing(25.94, "b", 48000)
+        #expect(r.formatSeen(buffered48) == [.dropped(buffered48, reason: .streamChanged)])
+        let playing192 = playing(41.1, "b", 192_000)
+        #expect(r.formatSeen(playing192) == [.dropped(playing192, reason: .confirmed)])
+        #expect(r.currentFormat == hiRes192)
+    }
+
+    /// A stream that starts on a lower version switches up once, early in the track; later changes do not
+    /// switch.
+    @Test func streamThatStartsLowSwitchesUpOnlyEarly() {
+        let r = playingTrackA()
+        _ = r.playerEvent(player(20.0, .started))
+        _ = r.trackChanged(id: "B", name: nil, at: at(20.03), endedNaturally: false)
+        _ = r.playerEvent(player(20.17, .currentQueued))
+        let low = AudioFormat(sampleRate: 48000, bitDepth: 24)
+        #expect(r.formatSeen(variant(20.82, "b", 48000)) == [.resolved(trackID: "B", format: low, via: .stream)])
+        #expect(r.formatSeen(variant(24.4, "b", 192_000)) == [.resolved(trackID: "B", format: hiRes192, via: .stream)])
+        let down = variant(27.0, "b", 48000)
+        #expect(r.formatSeen(down) == [.dropped(down, reason: .streamChanged)])
+        #expect(r.currentFormat == hiRes192)
+
+        let s = playingTrackA()
+        _ = s.playerEvent(player(20.0, .started))
+        _ = s.trackChanged(id: "B", name: nil, at: at(20.03), endedNaturally: false)
+        _ = s.playerEvent(player(20.17, .currentQueued))
+        _ = s.formatSeen(variant(20.82, "b", 48000))
+        let lateUp = variant(45.0, "b", 192_000)
+        #expect(s.formatSeen(lateUp) == [.dropped(lateUp, reason: .streamChanged)])
+        #expect(s.currentFormat == low)
+    }
+
     /// 23:17:23.8: at a natural end the preloaded item reports playing a few ms before Music's notification
     /// (and after it, with the next button).
     @Test(arguments: [false, true])

@@ -11,6 +11,8 @@ final class SwitchCoordinator {
     private unowned let model: AppModel
     private let resolver: TrackFormatResolver
     private var clock = PlayClock()
+    /// Music's stream changed version mid-song, and the panel said so (to report when it is back).
+    private var streamMovedAway = false
     private let music = MusicScripting()
     private var lastInfo: PlayerInfo?
 
@@ -58,6 +60,7 @@ final class SwitchCoordinator {
         model.trackFormat = nil
         model.trackResolution = nil
         let outputs = resolver.trackChanged(id: id, name: info.name, at: now, endedNaturally: change.endedNaturally)
+        streamMovedAway = false
         model.log("Track: \(info.displayTitle)" + (resolver.changeWasNatural ? " (previous one played to its end)" : ""), .track)
         handle(outputs)
         scheduleWindow()
@@ -118,6 +121,14 @@ final class SwitchCoordinator {
             case .restarted:
                 model.log("You restarted the track: reading its format again", .playback)
                 scheduleWindow()
+            case let .dropped(e, reason) where e.kind == .streamVariant && reason == .streamChanged:
+                let output = model.outputFormat.map { " at \(formatKHz($0.sampleRate)) kHz" } ?? ""
+                model.log("Music's stream changed to \(e.format) mid-song (bandwidth); the output stays\(output)",
+                          .format)
+                streamMovedAway = true
+            case let .dropped(e, reason) where e.kind == .streamVariant && reason == .confirmed && streamMovedAway:
+                model.log("Music's stream is back at \(e.format)", .format)
+                streamMovedAway = false
             case .dropped:
                 break
             }

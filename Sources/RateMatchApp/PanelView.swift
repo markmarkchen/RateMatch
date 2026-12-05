@@ -60,9 +60,13 @@ struct PanelView: View {
                 "\(fmt)" + (model.trackResolution.map { " · \(label(for: $0))" } ?? "")
             } ?? "unknown")
             row("Next", model.nextFormat.map { "\($0)" } ?? "not loaded yet")
+            // The output's format stands out: it is what RateMatch sets.
             row("Output", model.output.map { d in
-                "\(d.name) · " + (model.outputFormat.map { "\($0)" } ?? "?")
-            } ?? "none")
+                Text("\(d.name) · ")
+                    + (model.outputFormat.map {
+                        Text("\($0)").fontWeight(.semibold).foregroundStyle(Palette.signal)
+                    } ?? Text("?"))
+            } ?? Text("none"))
         }
     }
 
@@ -248,6 +252,7 @@ struct PanelView: View {
                             }
                             .font(.caption)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
                             .id(e.id)
                         }
                     }
@@ -329,10 +334,12 @@ struct PanelView: View {
 
     // MARK: helpers
 
-    private func row(_ title: String, _ value: String) -> some View {
+    private func row(_ title: String, _ value: String) -> some View { row(title, Text(value)) }
+
+    private func row(_ title: String, _ value: Text) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(title).foregroundStyle(.secondary).frame(width: 48, alignment: .leading)
-            Text(value).fixedSize(horizontal: false, vertical: true)
+            value.fixedSize(horizontal: false, vertical: true)
         }
         .font(.callout)
     }
@@ -380,14 +387,20 @@ extension EventKind {
     /// for a problem; the rest stay grey.
     var color: Color {
         switch self {
-        case .switched: return Self.adaptive(light: 0x006D99, dark: 0x46C8FF)
-        case .next: return Self.adaptive(light: 0xB86E00, dark: 0xFFC54D)
+        case .switched: return Palette.signal
+        case .next: return Palette.boundary
         case .problem: return .orange
         default: return .secondary
         }
     }
+}
 
-    /// A colour with a light- and a dark-mode value, each with enough contrast on the panel's background.
+/// The colours of RateMatch's icon: cyan for the output as it is now, amber for what comes next. Each has a light
+/// and a dark value with enough contrast on the panel's background (4.9:1 and 7.5:1 for the cyan as text).
+enum Palette {
+    static let signal = adaptive(light: 0x006D99, dark: 0x46C8FF)
+    static let boundary = adaptive(light: 0xB86E00, dark: 0xFFC54D)
+
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light

@@ -35,6 +35,10 @@ public struct ResolverConfig: Equatable, Sendable {
     /// While Apple Music streams play, how long to wait after Music queues the next track for the stream
     /// player to report the current one (it reported 0.4–0.5 s later when Music reused an item it had).
     public var streamGrace: TimeInterval = 1
+    /// Music changes the version of a playing stream when the bandwidth changes (192 kHz down to 48 kHz and back
+    /// within seconds). Such a change does not switch the output mid-song; only a better version this soon after
+    /// the track started does (a stream that started low).
+    public var streamUpgradeWindow: TimeInterval = 10
 
     public init(freshWindow: TimeInterval = 3.0, raceWindow: TimeInterval = 0.5, lateWindow: TimeInterval = 0,
                 duplicateWindow: TimeInterval = 1.0, rereadWindow: TimeInterval = 2.0,
@@ -83,6 +87,8 @@ public enum DropReason: String, Sendable {
     case otherItem = "an item of another track"
     /// A stream item Music did not just queue, which RateMatch cannot place.
     case unknownItem = "an item RateMatch cannot place"
+    /// Music changed the version of the playing stream mid-song; the output stays.
+    case streamChanged = "the stream changed version mid-song"
 }
 
 public enum ResolverOutput: Equatable, Sendable {
@@ -393,6 +399,18 @@ public final class TrackFormatResolver {
     }
 
     /// The window is open and the line was logged before it closes (the timer that closes it may run late).
+    /// Whether a new version of the playing stream may switch the output: at a restart (the song is at 0:00
+    /// anyway), or a better version early in the track. Otherwise the switch would interrupt the song, and
+    /// macOS converts the other version for as long as Music plays it.
+    private func streamChangeAllowed(_ e: FormatEvent, over known: AudioFormat) -> Bool {
+        if rereading, rereadIsRestart, inWindow(e.date) { return true }
+        guard let change = changeTime, e.date.timeIntervalSince(change) <= config.streamUpgradeWindow else {
+            return false
+        }
+        if e.format.sampleRate != known.sampleRate { return e.format.sampleRate > known.sampleRate }
+        return (e.format.bitDepth ?? 0) > (known.bitDepth ?? 0)
+    }
+
     private func inWindow(_ date: Date) -> Bool {
         guard let deadline = windowDeadline else { return false }
         return date <= deadline
@@ -480,6 +498,9 @@ public final class TrackFormatResolver {
             if let known = currentFormat, currentResolution != nil, known.sampleRate == e.format.sampleRate,
                e.format.bitDepth == nil || e.format.bitDepth == known.bitDepth {
                 return [.dropped(e, reason: .confirmed)]
+            }
+            if currentResolution == .stream, let known = currentFormat, !streamChangeAllowed(e, over: known) {
+                return [.dropped(e, reason: .streamChanged)]
             }
             return resolve(e.format, via: .stream, clearingNext: false)
         }

@@ -42,6 +42,10 @@ Tracks at the same rate are left alone, so gapless albums stay gapless.
   - Music queues each item as *current* or *next* just before the stream player logs it. The *next* item
     becomes the current track when it starts playing; after a pick, the item that starts is the new track's.
     A stream-player format wins over the decoder lines.
+  - Music streams adaptively: when the bandwidth drops, it moves a playing track to a lower version (192 kHz
+    down to 48 kHz) and back up seconds later. RateMatch keeps the output at the track's rate, and macOS
+    converts the lower version while it plays, so the song isn't interrupted. Only a better version within the
+    track's first 10 s switches (a stream that started low).
   - At a natural track change, it uses the format Music preloaded, at once. Music's "played to its end" line
     marks the change as natural even after you scrubbed to the last seconds.
   - After a skip or a pick, a line logged up to 0.5 s before the notification, or after it until Music queues
@@ -77,7 +81,7 @@ You need macOS 14 or later and the Command Line Tools (Xcode isn't needed).
 
 ```sh
 scripts/build-app.sh       # builds build/RateMatch.app and build/ratematch-probe
-swift test                 # 63 tests: log parsing, track/format matching, rate choice, switch planning
+swift test                 # 65 tests: log parsing, track/format matching, rate choice, switch planning
 cp -R build/RateMatch.app /Applications/
 open /Applications/RateMatch.app
 ```
