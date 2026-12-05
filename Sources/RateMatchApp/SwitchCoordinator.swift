@@ -1,0 +1,374 @@
+import AppKit
+import Foundation
+import ImageIO
+import RateMatchCore
+import RateMatchSystem
+
+/// Turns Music's notifications and format lines into rate switches:
+/// track change → find the track's format → plan → (pause) → switch → settle → (restart or resume).
+@MainActor
+final class SwitchCoordinator {
+    private unowned let model: AppModel
+    private let resolver: TrackFormatResolver
+    private var clock = PlayClock()
+    private let music = MusicScripting()
+    private var lastInfo: PlayerInfo?
+
+    /// Bumped on every track change; a switch sequence stops when it sees a newer value.
+    private var generation = 0
+    /// RateMatch paused Music and owes it a play.
+    private var pausedByUs = false
+    /// Play and pause notifications until this time come from RateMatch's own commands.
+    private var ownCommandsUntil = Date.distantPast
+    private var windowTask: Task<Void, Never>?
+    private var artworkTask: Task<Void, Never>?
+
+    init(model: AppModel, config: ResolverConfig) {
+        self.model = model
+        self.resolver = TrackFormatResolver(config: config)
+    }
+
+    // MARK: inputs
+
+    func playerInfo(_ info: PlayerInfo) {
+        let now = Date()
+        model.trace("notify \(info.state.rawValue) id=\(info.trackID ?? "-") len=\(info.totalTime.map { String(format: "%.1f", $0) } ?? "-") \"\(info.displayTitle)\"")
+        let previousID = lastInfo?.trackID
+        lastInfo = info
+        model.trackName = info.name ?? ""
+        model.trackArtist = info.artist ?? ""
+        model.trackAlbum = info.album ?? ""
+        guard let id = info.trackID else { return }
+        if id != previousID {
+            model.artwork = nil
+            loadArtwork(for: id)
+        }
+        let isPlaying = info.state == .playing
+
+        guard let change = clock.update(trackID: id, isPlaying: isPlaying, totalTime: info.totalTime, at: now) else {
+            if isPlaying, pausedByUs, now > ownCommandsUntil {
+                pausedByUs = false
+                model.log("You resumed playback; RateMatch will not resume it again")
+            }
+            return
+        }
+
+        generation += 1
+        if isPlaying { pausedByUs = false }  // Music is playing the new track: the user's choice wins.
+        model.trackFormat = nil
+        model.trackResolution = nil
+        let outputs = resolver.trackChanged(id: id, name: info.name, at: now, endedNaturally: change.endedNaturally)
+        model.log("Track: \(info.displayTitle)" + (resolver.changeWasNatural ? " (previous one played to its end)" : ""))
+        handle(outputs)
+        scheduleWindow()
+    }
+
+    func logLine(_ line: LogLine) {
+        if let event = FormatLogParser.formatEvent(from: line) {
+            model.trace("line   \(event.kind.rawValue) \(event.format) \(event.isLossless ? "lossless" : "lossy") (\(event.source.rawValue))", at: event.date)
+            handle(resolver.formatSeen(event))
+        } else if let event = FormatLogParser.playerEvent(from: line) {
+            playerEvent(event)
+        }
+    }
+
+    private func playerEvent(_ e: PlayerLogEvent) {
+        let own = resolver.isSelfInduced(e.date)
+        switch e.event {
+        case .itemEnded: model.trace("music  played to its end", at: e.date)
+        case .started: model.trace("music  starting playback", at: e.date)
+        case .nextQueued: model.trace("music  queued the next track", at: e.date)
+        case let .seek(ms):
+            model.trace("music  seek to \(String(format: "%.1f", Double(ms) / 1000)) s\(own ? " (RateMatch)" : "")", at: e.date)
+            // Keep the play clock right when the user scrubs, so a natural end is still seen as one.
+            if !own { clock.seeked(to: Double(ms) / 1000, at: e.date) }
+        }
+        handle(resolver.playerEvent(e))
+        scheduleWindow()  // a seek opens a window; Music queueing the next track closes one
+    }
+
+    func musicQuit() {
+        resolver.reset()
+        clock = PlayClock()
+        lastInfo = nil
+        pausedByUs = false
+        windowTask?.cancel()
+        generation += 1
+    }
+
+    // MARK: resolver outputs
+
+    private func handle(_ outputs: [ResolverOutput]) {
+        for output in outputs {
+            model.trace("decide \(describe(output))")
+            switch output {
+            case let .provisional(_, format):
+                pauseEarlyIfNeeded(guess: format)
+            case let .resolved(trackID, format, via):
+                model.trackFormat = format
+                model.trackResolution = via
+                apply(format, trackID: trackID, via: via)
+            case let .unresolved(trackID):
+                askScript(trackID: trackID)
+            case let .nextLoaded(format):
+                model.log("Music loaded the next track: \(format)")
+            case .restarted:
+                model.log("You restarted the track: reading its format again")
+                scheduleWindow()
+            case .dropped:
+                break
+            }
+        }
+        // Show only a preload that is still waiting; the resolver clears it once a track uses it.
+        model.nextFormat = resolver.pendingNext?.format
+    }
+
+    private func describe(_ output: ResolverOutput) -> String {
+        switch output {
+        case let .provisional(_, f): return "provisional \(f)"
+        case let .resolved(_, f, via): return "resolved \(f) via \(via.rawValue)"
+        case .unresolved: return "unresolved"
+        case let .nextLoaded(f): return "next loaded \(f)"
+        case .restarted: return "restarted; re-reading"
+        case let .dropped(e, reason): return "dropped \(e.kind.rawValue) \(e.format): \(reason.rawValue)"
+        }
+    }
+
+    private func scheduleWindow() {
+        windowTask?.cancel()
+        guard let deadline = resolver.windowDeadline else { return }
+        let delay = max(0, deadline.timeIntervalSinceNow) + 0.01
+        windowTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.handle(self.resolver.windowExpired(at: Date()))
+        }
+    }
+
+    // MARK: decisions
+
+    private var isPlaying: Bool { lastInfo?.state == .playing }
+    private var canRewind: Bool { lastInfo?.canRewind ?? false }
+
+    private func pauseEarlyIfNeeded(guess: AudioFormat) {
+        guard model.enabled, let device = model.targetDevice(), device.isSwitchable,
+              let target = RateChooser.deviceRate(forTrackRate: guess.sampleRate, supported: device.availableRates),
+              SwitchPlanner.shouldPauseEarly(mode: model.mode, isPlaying: isPlaying,
+                                             deviceRate: device.nominalRate, provisionalTargetRate: target)
+        else { return }
+        if pauseMusic() { model.log("Paused Music: the new track is probably \(guess)") }
+    }
+
+    private func apply(_ format: AudioFormat, trackID: String, via: Resolution) {
+        guard trackID == resolver.currentTrackID else { return }
+        // A newer decision (a late correction) supersedes a switch still in progress.
+        generation += 1
+        let gen = generation
+        guard model.enabled else { return continueAfterPause(gen) }
+        guard let device = model.targetDevice() else {
+            model.log("Track is \(format); the output is not one RateMatch switches")
+            return continueAfterPause(gen)
+        }
+        guard device.isSwitchable,
+              let target = RateChooser.deviceRate(forTrackRate: format.sampleRate, supported: device.availableRates)
+        else {
+            model.log("Track is \(format); \(device.name) cannot change its rate")
+            return continueAfterPause(gen)
+        }
+
+        // Say so when the device lacks the track's rate (e.g. 192 kHz on a 96 kHz device).
+        let fit = abs(target - format.sampleRate) < 1 ? ""
+            : " (\(device.name) has no \(formatKHz(format.sampleRate)) kHz; nearest is \(formatKHz(target)) kHz)"
+        // A correction after a seek keeps your place instead of restarting the track.
+        let mode: SwitchMode = via == .seek && model.mode == .restart ? .resume : model.mode
+        let action = SwitchPlanner.plan(mode: mode, isPlaying: isPlaying || pausedByUs, canRewind: canRewind,
+                                        deviceRate: device.nominalRate, targetRate: target)
+        switch action {
+        case .none:
+            model.log("Track is \(format) (\(via.rawValue))\(fit); \(device.name) is already at \(formatKHz(target)) kHz")
+            continueAfterPause(gen)
+
+        case let .switchOnly(rate):
+            model.log("Track is \(format) (\(via.rawValue))\(fit); switching without pausing")
+            Task { await self.switchDevice(device, to: rate) }
+
+        case let .pauseAndSwitch(rate, then):
+            model.log("Track is \(format) (\(via.rawValue))\(fit); pausing to switch")
+            if !pausedByUs, !pauseMusic() {
+                // Without control of Music, fall back to switching while it plays.
+                Task { await self.switchDevice(device, to: rate) }
+                return
+            }
+            Task {
+                await self.switchDevice(device, to: rate)
+                guard gen == self.generation else { return }
+                let settle = self.model.settleDelay(for: device.uid)
+                try? await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000))
+                guard gen == self.generation else { return }
+                self.finish(then, gen: gen, settle: settle)
+            }
+        }
+    }
+
+    /// No format line came. Music reports `sample rate` for library files.
+    private func askScript(trackID: String) {
+        do {
+            let details = try music.currentTrackDetails()
+            if let rate = details.sampleRate {
+                handle(resolver.resolvedByScript(trackID: trackID, format: AudioFormat(sampleRate: rate)))
+                return
+            }
+            model.log("No format found for this track (\(details.trackClass)); rate left as it is")
+        } catch {
+            report(error)
+        }
+        continueAfterPause(generation)
+    }
+
+    // MARK: artwork
+
+    /// Fetches the current track's artwork a moment after the change, so it never delays a switch. Streamed
+    /// tracks may get their artwork late, so a miss is retried once.
+    private func loadArtwork(for id: String, attempt: Int = 0) {
+        artworkTask?.cancel()
+        artworkTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: attempt == 0 ? 1_200_000_000 : 3_000_000_000)
+            guard !Task.isCancelled, let self, self.lastInfo?.trackID == id else { return }
+            do {
+                if let data = try self.music.currentArtwork(), let image = Self.thumbnail(from: data) {
+                    self.model.artwork = image
+                    self.model.trace("artwork \(data.count) bytes")
+                } else if attempt == 0 {
+                    self.loadArtwork(for: id, attempt: 1)
+                } else {
+                    self.model.trace("artwork none")
+                }
+            } catch {
+                self.model.trace("artwork: \(error)")
+            }
+        }
+    }
+
+    /// When RateMatch starts while Music plays: show the track and its artwork before any notification.
+    func loadNowPlaying() {
+        guard lastInfo == nil, let title = try? music.currentTrackTitle(), !title.name.isEmpty else { return }
+        model.trackName = title.name
+        model.trackArtist = title.artist
+        model.trackAlbum = title.album
+        do {
+            if let data = try music.currentArtwork(), let image = Self.thumbnail(from: data) {
+                model.artwork = image
+                model.trace("artwork \(data.count) bytes (at launch)")
+            } else {
+                model.trace("artwork none (at launch)")
+            }
+        } catch {
+            model.trace("artwork: \(error)")
+        }
+    }
+
+    /// Scales artwork down to 128 px, enough for the panel at 2x.
+    private static func thumbnail(from data: Data) -> NSImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 128,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+              ] as CFDictionary)
+        else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: 64, height: 64))
+    }
+
+    // MARK: actions
+
+    /// The user chose a rate or a bit depth: switch now, without pausing. Without a rate, keep the track's
+    /// rate while matching, otherwise the output's current rate.
+    func manualFormatChanged(device: OutputDevice, rate: Double? = nil) {
+        let target: Double
+        if let rate {
+            target = rate
+        } else if model.enabled, let track = resolver.currentFormat,
+                  let matched = RateChooser.deviceRate(forTrackRate: track.sampleRate, supported: device.availableRates) {
+            target = matched
+        } else {
+            target = AudioDevices.nominalRate(device.id)
+        }
+        Task { await self.switchDevice(device, to: target) }
+    }
+
+    /// Matching was turned on: switch to the current track's rate now, if it is known.
+    func matchingTurnedOn() {
+        guard let device = model.targetDevice(), device.isSwitchable, let track = resolver.currentFormat,
+              let target = RateChooser.deviceRate(forTrackRate: track.sampleRate, supported: device.availableRates)
+        else { return }
+        model.log("Matching on: the track is \(track)")
+        Task { await self.switchDevice(device, to: target) }
+    }
+
+    private func switchDevice(_ device: OutputDevice, to rate: Double) async {
+        let id = device.id
+        let bits = model.bitDepth(for: device.uid)
+        let result = await Task.detached { await RateSwitcher.switchDevice(id, to: rate, bits: bits) }.value
+        let ms = Int((result.confirmTime * 1000).rounded())
+        if result.method == "already set" {
+            model.log("\(device.name) is already at \(result.format)")
+        } else if result.succeeded {
+            model.log("\(device.name) → \(formatKHz(rate)) kHz in \(ms) ms (\(result.method))")
+        } else {
+            model.log("\(device.name) did not confirm \(formatKHz(rate)) kHz after \(ms) ms (status \(result.status))")
+        }
+    }
+
+    @discardableResult
+    private func pauseMusic() -> Bool {
+        guard isPlaying else { return false }
+        do {
+            ownCommandsUntil = Date().addingTimeInterval(1)
+            try music.pause()
+            pausedByUs = true
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    /// After an early pause that needs no switch (or cannot switch): continue as the mode says.
+    private func continueAfterPause(_ gen: Int) {
+        guard pausedByUs else { return }
+        finish(SwitchPlanner.afterEarlyPause(mode: model.mode, canRewind: canRewind), gen: gen, settle: nil)
+    }
+
+    private func finish(_ then: AfterSwitch, gen: Int, settle: Double?) {
+        guard pausedByUs, gen == generation else { return }
+        let now = Date()
+        ownCommandsUntil = now.addingTimeInterval(1.5)
+        var restarted = false
+        if then == .restartTrack {
+            // A rewind may make Music log the track's format again.
+            resolver.ignoreLines(through: now.addingTimeInterval(1.5))
+            do {
+                try music.setPosition(0)
+                clock.restarted(at: now, isPlaying: true)
+                restarted = true
+            } catch {
+                report(error)  // Still play below, so Music is never left paused.
+            }
+        }
+        do {
+            try music.play()
+            pausedByUs = false
+            let after = settle.map { String(format: " after %.2f s settle", $0) } ?? ""
+            model.log((restarted ? "Restarted the track from 0:00" : "Resumed") + after)
+        } catch {
+            report(error)
+        }
+    }
+
+    private func report(_ error: Error) {
+        if case MusicScripting.ScriptError.notPermitted = error {
+            model.permissionProblem = "RateMatch may not control Music. Allow it in System Settings → Privacy & Security → Automation."
+        }
+        model.log("Music: \(error)")
+    }
+}

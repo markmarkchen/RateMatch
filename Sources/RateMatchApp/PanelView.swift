@@ -1,0 +1,300 @@
+import RateMatchCore
+import RateMatchSystem
+import SwiftUI
+
+/// The menu-bar panel.
+struct PanelView: View {
+    @ObservedObject var model: AppModel
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            nowPlaying
+            Divider()
+            controls
+            Divider()
+            eventList
+            warnings
+            menuBarChoice
+            footer
+        }
+        .padding(14)
+        .frame(width: 360)
+    }
+
+    // MARK: sections
+
+    private var nowPlaying: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 10) {
+                artworkView
+                // Long names (classical titles) wrap in full instead of being cut off.
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.trackName.isEmpty ? "Nothing playing" : model.trackName)
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !model.trackArtist.isEmpty {
+                        Text(model.trackArtist)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !model.trackAlbum.isEmpty {
+                        Text(model.trackAlbum)
+                            .font(.callout)
+                            .foregroundStyle(.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.bottom, 4)
+            row("Track", model.trackFormat.map { fmt in
+                "\(fmt)" + (model.trackResolution.map { " · \(label(for: $0))" } ?? "")
+            } ?? "unknown")
+            row("Next", model.nextFormat.map { "\($0)" } ?? "not loaded yet")
+            row("Output", model.output.map { d in
+                "\(d.name) · " + (model.outputFormat.map { "\($0)" } ?? "?")
+            } ?? "none")
+        }
+    }
+
+    private var artworkView: some View {
+        Group {
+            if let image = model.artwork {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(.quaternary)
+                    .overlay(Image(systemName: "music.note").font(.title2).foregroundStyle(.secondary))
+            }
+        }
+        .frame(width: 48, height: 48)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 8) {
+                GridRow {
+                    Text("Play through")
+                    Picker("Play through", selection: Binding(get: { model.output?.uid ?? "" },
+                                                              set: { model.setSystemOutput(uid: $0) })) {
+                        if model.output == nil { Text("None").tag("") }
+                        ForEach(model.allOutputs) { d in Text(d.name).tag(d.uid) }
+                    }
+                    .labelsHidden()
+                }
+                GridRow {
+                    Text("Sample rate")
+                    HStack(spacing: 8) {
+                        Toggle("Match the track", isOn: $model.enabled)
+                            .toggleStyle(.checkbox)
+                            .fixedSize()
+                        if let device = model.output, device.availableRates.count > 1 {
+                            Picker("Sample rate", selection: Binding(get: { model.outputRateChoice ?? 0 },
+                                                                     set: { model.chooseRate($0) })) {
+                                if model.outputRateChoice == nil { Text("–").tag(0.0) }
+                                ForEach(device.availableRates, id: \.self) { rate in
+                                    Text("\(formatKHz(rate)) kHz").tag(rate)
+                                }
+                            }
+                            .labelsHidden()
+                            .help("Choosing a rate sets it now and turns matching off.")
+                        }
+                    }
+                }
+                if let device = model.output, !model.outputDepths.isEmpty {
+                    bitDepthRow(device)
+                }
+                GridRow {
+                    Text("Switch rates on")
+                    Picker("Switch rates on", selection: $model.onlyDeviceUID) {
+                        Text("Any output that can switch").tag("")
+                        ForEach(model.devices) { d in Text("Only \(d.name)").tag(d.uid) }
+                        if !model.onlyDeviceUID.isEmpty, !model.devices.contains(where: { $0.uid == model.onlyDeviceUID }) {
+                            let name = model.onlyDeviceName.isEmpty ? "the chosen device" : model.onlyDeviceName
+                            Text("Only \(name) (not connected)").tag(model.onlyDeviceUID)
+                        }
+                    }
+                    .labelsHidden()
+                    .disabled(!model.enabled)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("When the rate changes").font(.subheadline.weight(.medium))
+                Picker("When the rate changes", selection: $model.mode) {
+                    ForEach(SwitchMode.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Text(model.mode.explanation)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .disabled(!model.enabled)
+
+            if let device = model.output, device.isSwitchable {
+                let delay = Binding(get: { model.settleDelay(for: device.uid) },
+                                    set: { model.setSettleDelay($0, for: device.uid) })
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text("Settle time for \(device.name)")
+                        Spacer()
+                        Text(String(format: "%.2f s", delay.wrappedValue)).monospacedDigit()
+                    }
+                    Slider(value: delay, in: 0...2)
+                    Text("Wait after the switch before Music plays, so the DAC has unmuted.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .disabled(!model.enabled || model.mode == .immediate)
+            }
+        }
+    }
+
+    private func bitDepthRow(_ device: OutputDevice) -> some View {
+        let chosen = model.bitDepth(for: device.uid)
+        return GridRow {
+            Text("Bit depth")
+            Picker("Bit depth", selection: Binding(get: { chosen ?? 0 },
+                                                   set: { model.chooseBitDepth($0 == 0 ? nil : $0) })) {
+                Text("Highest" + (model.outputDepths.first.map { " (\($0.label))" } ?? "")).tag(0)
+                Divider()
+                ForEach(model.outputDepths) { depth in Text(depth.label).tag(depth.bits) }
+                if let chosen, !model.outputDepths.contains(where: { $0.bits == chosen }) {
+                    Text("\(chosen)-bit (not offered at this rate)").tag(chosen)
+                }
+            }
+            .labelsHidden()
+        }
+    }
+
+    private var eventList: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Recent events").font(.subheadline.weight(.medium))
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(model.events.suffix(20)) { e in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(Self.timeFormatter.string(from: e.date))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.tertiary)
+                                Text(e.text)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .font(.caption)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id(e.id)
+                        }
+                    }
+                }
+                .frame(height: 150)
+                .onAppear { if let last = model.events.last { proxy.scrollTo(last.id, anchor: .bottom) } }
+                .onChange(of: model.events.count) { _, _ in
+                    if let last = model.events.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var warnings: some View {
+        let items = [
+            model.losslessSwitcherRunning ? "LosslessSwitcher is running. Quit it: both apps would change the rate." : nil,
+            model.permissionProblem,
+            model.logProblem,
+        ].compactMap { $0 }
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(items, id: \.self) { text in
+                    Label(text, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private var menuBarChoice: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Menu bar").font(.subheadline.weight(.medium))
+            HStack(spacing: 4) {
+                ForEach(AppModel.symbolChoices, id: \.self) { symbol in
+                    choice(selected: model.menuBarStyle == .icon && model.menuBarSymbol == symbol, help: symbol) {
+                        Image(systemName: symbol)
+                    } action: {
+                        model.menuBarSymbol = symbol
+                        model.menuBarStyle = .icon
+                    }
+                }
+                choice(selected: model.menuBarStyle == .rate, help: "The output's sample rate") {
+                    Text(model.menuBarRate ?? "96k").font(.callout.weight(.medium))
+                } action: {
+                    model.menuBarStyle = .rate
+                }
+            }
+        }
+    }
+
+    private func choice<Content: View>(selected: Bool, help: String, @ViewBuilder content: () -> Content,
+                                       action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            content()
+                .frame(minWidth: 26, minHeight: 24)
+                .padding(.horizontal, 2)
+                .background(RoundedRectangle(cornerRadius: 6)
+                    .fill(selected ? Color.accentColor.opacity(0.22) : Color.clear))
+                .overlay(RoundedRectangle(cornerRadius: 6)
+                    .stroke(selected ? Color.accentColor : Color.secondary.opacity(0.35), lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    private var footer: some View {
+        HStack {
+            Toggle("Open at login", isOn: Binding(get: { model.launchAtLogin },
+                                                  set: { model.setLaunchAtLogin($0) }))
+                .toggleStyle(.checkbox)
+            Spacer()
+            Button("Quit") { NSApp.terminate(nil) }
+        }
+    }
+
+    // MARK: helpers
+
+    private func row(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(title).foregroundStyle(.secondary).frame(width: 48, alignment: .leading)
+            Text(value).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.callout)
+    }
+
+    private func label(for resolution: Resolution) -> String {
+        switch resolution {
+        case .fresh: return "from Music's log"
+        case .preloaded: return "logged when Music preloaded it"
+        case .named: return "from Music's log, by name"
+        case .late: return "from Music's log (late)"
+        case .script: return "from the library file"
+        case .reread: return "read again at restart"
+        case .seek: return "corrected after a seek"
+        }
+    }
+}

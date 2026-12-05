@@ -1,0 +1,156 @@
+# RateMatch
+
+A menu-bar app that sets your DAC's sample rate to the rate of the track Apple Music is playing. It changes the
+rate at the track boundary, so it doesn't cut into songs.
+
+When the next track needs a different rate, RateMatch does one of three things (you choose in the panel):
+
+| Mode | What happens |
+| --- | --- |
+| **Restart** (default) | Pause Music, switch, then play the song from 0:00. You hear a short silence and miss nothing. |
+| **Resume** | Pause Music, switch, then continue where it paused. |
+| **Immediate** | Switch without pausing. The DAC's short mute lands in the song's first second. |
+
+Tracks at the same rate are left alone, so gapless albums stay gapless.
+
+## How it works
+
+- **Track changes:** Music sends a `com.apple.Music.playerInfo` notification on every track change, play and pause.
+  Its log also says when a track played to its end (`HandleItemDone`), when you seek or restart
+  (`set positionInMS`), and when it queued the next track.
+- **Track formats:** RateMatch reads Music's own log lines as they are written (`log stream`). Music logs a
+  track's format when it loads it, and it loads the next track early for gapless playback. So a format logged
+  while a song plays belongs to the next song. RateMatch keeps it as advance notice instead of switching
+  mid-song, which is LosslessSwitcher's issue #131.
+- **Matching formats to tracks:** the log doesn't name the track, so RateMatch decides by timing
+  (`TrackFormatResolver`):
+  - At a natural track change, it uses the format Music preloaded, at once. Music's "played to its end" line
+    marks the change as natural even after you scrubbed to the last seconds.
+  - After a skip or a pick, a line logged up to 0.5 s before the notification, or after it until Music queues
+    the following track (at most 3 s, the *fresh window*), belongs to the new track. Lines after Music queued
+    the following track belong to that one.
+  - When you restart a track (the back button, or dragging to 0:00), RateMatch reads its format again from
+    the decoder line Music logs, and switches if the output is wrong. After any other seek it checks the same
+    line, and corrects the rate only if it differs, keeping your place.
+  - Library files can also be read through AppleScript.
+- **Switching:** RateMatch sets the rate and the bit depth together, as one format change, and only when the
+  rate changes. The bit depth is the highest the output offers at that rate unless you chose one. It does not
+  follow the track's 16 or 24 bits: the highest depth carries both unchanged, and a depth-only change would
+  reset the DAC for nothing. It then waits until CoreAudio confirms the change, plus a per-device *settle time*.
+
+macOS has no exclusive mode that another app can give to Music: hog mode can only be claimed by the app that
+plays. Bit-perfect playback comes from the settings below.
+
+## Build and install
+
+You need macOS 14 or later and the Command Line Tools (Xcode isn't needed).
+
+```sh
+scripts/build-app.sh       # builds build/RateMatch.app and build/ratematch-probe
+swift test                 # 49 tests: log parsing, track/format matching, rate choice, switch planning
+cp -R build/RateMatch.app /Applications/
+open /Applications/RateMatch.app
+```
+
+1. Quit LosslessSwitcher and remove it from Login Items. Otherwise both apps change the rate.
+2. On the first rate change, macOS asks whether RateMatch may control Music. Allow it.
+3. In the panel, turn on **Open at login** if you want it there.
+
+**Using it:**
+- **Left-click** the menu-bar icon to open the panel. It shows the track and output formats and recent events,
+  and has every setting.
+- **Right-click** (or Control-click) it for a menu: Match the Track's Sample Rate, the three modes, Play Through
+  (the system output Music plays to), Sample Rate, Bit Depth, Menu Bar Icon (eight symbols or the short rate such as "96k"),
+  Show Panel, Open at Login and Quit.
+- **Play through** in the panel sets the system output, like Control Center → Sound.
+- **Switch rates on** limits switching to one device; the default is any output that can switch.
+- **Sample rate:** the *Match the track* checkbox turns matching on or off; turning it on switches to the
+  current track's rate at once. The drop-down beside it shows the output's rate. Choosing a rate there sets it
+  now and unchecks *Match the track*, so the rate stays.
+- **Bit depth** is *Highest* by default. Choosing a depth sets it now and for every later switch, where the
+  output offers it at that rate. It is kept per output device.
+
+The build is ad-hoc signed, so after a rebuild macOS may refuse the Music permission. To reset it, run
+`tccutil reset AppleEvents local.ratematch.RateMatch`, then allow it again.
+
+## Measure first: the probe session
+
+The timing rules are first guesses. A recorded session with your DAC sets them. Make the DAC the system output,
+then find its name with `devices`:
+
+```sh
+build/ratematch-probe devices
+build/ratematch-probe switch --device "<DAC name>" --rates 44100,96000,192000 --repeat 5
+build/ratematch-probe timeline --raw ~/Desktop/ratematch.ndjson | tee ~/Desktop/ratematch.txt
+```
+
+- **`switch`** times each rate change until CoreAudio confirms it. It then restores the original format.
+  Listen to how long the DAC stays muted after each change: that sets the settle time. Use rates the
+  DAC offers (`devices` lists them); without `--device` it uses the system output.
+- **`timeline`** prints one timeline of four things: Music's notifications, Music's format log lines, the
+  output's rate and running state, and what RateMatch's resolver would decide. It runs until Ctrl-C. Terminal
+  will ask to control Music, because the probe also reads `sample rate of current track`.
+
+  While it runs:
+  1. Let an album play through a few track changes.
+  2. Skip to the next track.
+  3. Click a track on an album at another rate.
+  4. Use **Play Next** on a track at another rate.
+  5. Play a downloaded or library file.
+  6. Skip quickly through several tracks.
+
+Send `~/Desktop/ratematch.txt` and `~/Desktop/ratematch.ndjson`. They answer three questions:
+- Does the next track's format line come before the track change, and how early?
+- How soon does a format line follow a picked track?
+- Does Music log again after a rewind?
+
+The test fixtures in `Tests/RateMatchCoreTests/ParserTests.swift` and `ResolverTests.swift` are lines and
+sequences captured from Music on macOS 15.6.1.
+
+RateMatch also writes every notification, Music log line and decision with millisecond times to
+`~/Library/Logs/RateMatch.log` (rolled over at 5 MB), to check the timing from real listening.
+
+The timing values can be changed without a rebuild (then restart the app):
+
+```sh
+defaults write local.ratematch.RateMatch freshWindow -float 3.0   # seconds; default 3.0
+defaults write local.ratematch.RateMatch raceWindow -float 0.5    # seconds; default 0.5
+defaults write local.ratematch.RateMatch lateWindow -float 0      # 0 turns late corrections off; default 0
+```
+
+## Settings for bit-perfect playback
+
+- **Music:** volume at maximum; EQ, Sound Check, Sound Enhancer and Crossfade off; Dolby Atmos off or Automatic;
+  Lossless on.
+- **System Settings → Sound:** set *Play sound effects through* to *MacBook Pro Speakers*, so alerts don't reach
+  the DAC.
+
+Crossfade (and AutoMix) must be off. Otherwise the pause cuts into the overlap between songs.
+
+## Layout
+
+```
+Sources/RateMatchCore/     pure logic, tested: FormatLogParser, TrackFormatResolver, PlayClock,
+                           RateChooser, SwitchPlanner
+Sources/RateMatchSystem/   CoreAudio devices and switching, the log stream, Music notifications and AppleScript
+Sources/RateMatchApp/      menu-bar app: AppModel, SwitchCoordinator, StatusController (menu-bar item), PanelView
+Sources/RateMatchProbe/    ratematch-probe
+```
+
+`RateMatch --snapshot panel.png [--dark]` renders the panel with demo data, to check the layout.
+
+The app icon is drawn by `scripts/make-icon.swift` (one sine wave, sampled sparsely before the track boundary
+and densely after it). To change it: `swift scripts/make-icon.swift Resources/AppIcon.iconset`, then
+`iconutil -c icns Resources/AppIcon.iconset -o Resources/AppIcon.icns`.
+
+## Limits
+
+- Music's log text is undocumented, and an update to Music can change it. The parser is one file, and the
+  probe shows whether the text has changed.
+- In Restart and Resume modes, up to a fraction of a second of the new song plays at the old rate before the
+  pause.
+- Lossy (AAC) tracks are ignored, so the current rate stays.
+- Only Music is watched. Other apps (a browser playing YouTube, Spotify) play at whatever rate the output is
+  at, and macOS resamples them. A rate change made for Music causes a short dropout in them.
+- RateMatch acts on the system output, because Music always plays there. **Switch rates on → Only …** limits it
+  to one device.
