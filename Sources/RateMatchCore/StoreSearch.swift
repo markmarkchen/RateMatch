@@ -1,8 +1,9 @@
 import Foundation
 
 /// Finds a song's Apple Music link in the iTunes Search API's results, when Music's change notification (which
-/// carries the link) has not come since RateMatch started. Only an exact title and a matching artist count, so
-/// a wrong version is not copied as the song.
+/// carries the link) has not come since RateMatch started. A result counts when its title and artist match, or,
+/// when none does, when its length matches to the hundredth of a second: the store names a song in its country's
+/// language (the Taiwan store says 流浪記 for Music's "Wandering"), while its IDs are the same everywhere.
 public enum StoreSearch {
     /// One result of `https://itunes.apple.com/search?entity=song`.
     public struct Song: Decodable, Equatable, Sendable {
@@ -58,13 +59,16 @@ public enum StoreSearch {
     }
 
     /// The result that is the song: the same title and artist; then the same album, the exact artist, and the
-    /// closest length.
+    /// closest length. With no such result, the first one (the search's best) of the same length.
     public static func best(_ songs: [Song], name: String, artist: String, album: String,
                             duration: Double?) -> Song? {
         let title = fold(name), who = fold(artist), record = fold(album)
         let candidates = songs.filter { song in
             let a = fold(song.artistName)
             return fold(song.trackName) == title && (a == who || a.contains(who) || who.contains(a))
+        }
+        if candidates.isEmpty, let duration {
+            return songs.first { song in song.trackTimeMillis.map { abs($0 / 1000 - duration) < 0.05 } ?? false }
         }
         func score(_ song: Song) -> Double {
             var s = 0.0

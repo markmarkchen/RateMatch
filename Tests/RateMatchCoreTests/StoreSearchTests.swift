@@ -26,10 +26,21 @@ struct StoreSearchTests {
         #expect(closest?.trackId == 2)
     }
 
-    /// No result with the title: no link, rather than a wrong one.
+    /// No result with the title, and none of the same length: no link, rather than a wrong one.
     @Test func noTitleMatchGivesNothing() {
         let results = [song("Clair de lune (Piano)", "Pianist", "Re-Works", seconds: 279, id: 1)]
         #expect(StoreSearch.best(results, name: "Clair de lune", artist: "Pianist", album: "", duration: nil) == nil)
+        #expect(StoreSearch.best(results, name: "Clair de lune", artist: "Pianist", album: "", duration: 301) == nil)
+    }
+
+    /// 02:03: the Taiwan store names Music's "Wandering" by Samingad 流浪記 by 紀曉君; its length matches to the
+    /// millisecond.
+    @Test func storeInAnotherLanguageMatchesByLength() {
+        let results = [song("流浪記", "紀曉君", "野火春風", seconds: 358.96, id: 153_149_542)]
+        let best = StoreSearch.best(results, name: "Wandering", artist: "Samingad", album: "Wild Fire, Spring Wind",
+                                    duration: 358.959999)
+        #expect(best?.trackId == 153_149_542)
+        #expect(StoreSearch.best(results, name: "Wandering", artist: "Samingad", album: "", duration: 358.5) == nil)
     }
 
     /// Results that are not songs are skipped; a title's `&` and `+` stay in the search term.
