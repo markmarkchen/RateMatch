@@ -410,7 +410,13 @@ final class AppModel: ObservableObject {
         } catch {
             log("Open at login: \(error.localizedDescription)", .problem)
         }
-        launchAtLogin = SMAppService.mainApp.status == .enabled
+        refreshLaunchAtLogin()
+    }
+
+    /// Reads the setting again: `RateMatch --open-at-login` or System Settings may have changed it.
+    func refreshLaunchAtLogin() {
+        let on = SMAppService.mainApp.status == .enabled
+        if on != launchAtLogin { launchAtLogin = on }
     }
 
     // MARK: demo (snapshots)

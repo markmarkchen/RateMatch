@@ -72,6 +72,7 @@ final class StatusController: NSObject {
         if popover.isShown {
             popover.performClose(nil)
         } else {
+            model.refreshLaunchAtLogin()
             NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
@@ -83,6 +84,7 @@ final class StatusController: NSObject {
     private func showMenu() {
         if popover.isShown { popover.performClose(nil) }
         model.refreshDevices()
+        model.refreshLaunchAtLogin()
         item.menu = buildMenu()
         item.button?.performClick(nil)  // Opens the menu and returns when it closes.
         item.menu = nil

@@ -1,5 +1,13 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
+
+// The panel's "Open at login" from a shell (over SSH, too); prints the setting and exits:
+//   RateMatch --open-at-login on|off|status
+if let i = CommandLine.arguments.firstIndex(of: "--open-at-login") {
+    let args = CommandLine.arguments
+    exit(LoginItemCommand.run(i + 1 < args.count ? args[i + 1] : nil))
+}
 
 // Pictures of the panel with demo data, made without opening the menu bar. Each writes a PNG and exits:
 //   RateMatch --snapshot FILE.png [--dark] [--long-names]   the panel, to check the layout
@@ -21,6 +29,41 @@ if let url = snapshotPath("--snapshot") {
     }
     UserDefaults.standard.removePersistentDomain(forName: AppModel.demoSuite)
     exit(0)
+}
+
+/// Turns the app's login item on or off, the one the panel's checkbox sets (`SMAppService.mainApp`, which only
+/// the app itself may register). Exits 0 when the setting is what was asked.
+enum LoginItemCommand {
+    static func run(_ value: String?) -> Int32 {
+        let service = SMAppService.mainApp
+        do {
+            switch value {
+            case "on":
+                if service.status != .enabled { try service.register() }
+            case "off":
+                if service.status == .enabled || service.status == .requiresApproval { try service.unregister() }
+            case "status":
+                break
+            default:
+                print("Usage: RateMatch --open-at-login on|off|status")
+                return 2
+            }
+        } catch {
+            print("Open at login: could not turn it \(value ?? ""): \(error.localizedDescription)")
+            return 1
+        }
+        let status = service.status
+        switch status {
+        case .enabled: print("Open at login: on")
+        case .requiresApproval: print("Open at login: waiting for approval in System Settings → General → Login Items")
+        default: print("Open at login: off")
+        }
+        switch value {
+        case "on": return status == .enabled ? 0 : 1
+        case "off": return status == .enabled ? 1 : 0
+        default: return 0
+        }
+    }
 }
 
 /// Starts the menu-bar item once AppKit is ready. (An AppKit status item, not SwiftUI's MenuBarExtra, because

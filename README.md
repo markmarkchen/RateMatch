@@ -94,7 +94,8 @@ click **Open Anyway** in System Settings → Privacy & Security. Or run
 
 1. Quit LosslessSwitcher and remove it from Login Items. Otherwise both apps change the rate.
 2. On the first rate change, macOS asks whether RateMatch may control Music. Allow it.
-3. In the panel, turn on **Open at login** if you want it there.
+3. In the panel, turn on **Open at login** if you want it there. From a shell (over SSH, too):
+   `/Applications/RateMatch.app/Contents/MacOS/RateMatch --open-at-login on` (or `off`, `status`).
 
 **Build from source** with the Command Line Tools (Xcode isn't needed):
 
